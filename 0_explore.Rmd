@@ -1,0 +1,15 @@
+---
+title: "0_explore"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r 1_read_data}
+data_root <- '/Users/sydneywoods/Library/CloudStorage/GoogleDrive-sydney_woods@berkeley.edu/Shared drives/MOI-LAB/PROJECTS/grenenet/GrENE-net_PHASE2/grenephase2-analyses/data-external/lee_et_al_2025_single_cell_atlas/'
+
+data_flower <- readRDS(paste0(data_root, "GSE226097_flower_250805.rds"))
+
+```
