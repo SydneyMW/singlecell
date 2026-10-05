@@ -8,8 +8,69 @@ knitr::opts_chunk$set(echo = TRUE)
 ```
 
 ```{r 1_read_data}
+library(Seurat)
 data_root <- '/Users/sydneywoods/Library/CloudStorage/GoogleDrive-sydney_woods@berkeley.edu/Shared drives/MOI-LAB/PROJECTS/grenenet/GrENE-net_PHASE2/grenephase2-analyses/data-external/lee_et_al_2025_single_cell_atlas/'
 
 data_flower <- readRDS(paste0(data_root, "GSE226097_flower_250805.rds"))
-
+head(data_flower)
 ```
+
+Seurat class
+
+Assays include "integrated" and "RNA" - Use the integrated assay in Seurat for cell alignment, clustering, and visualization across datasets, and the RNA assay for differential gene expression analysis
+
+```{r}
+# Attributes
+slotNames(data_flower) # assays, meta.data, active.assay, active.ident, graphs, neighbors, reductions, images, project.name, misc, version, commands, tools
+
+data_flower@assays # $RNA, $integrated
+
+data_flower@assays$RNA |> head()
+
+data_flower@graphs # $integrated_nn, $integrated_snn - Graph objects each containing 11888 cells
+
+# Index
+data_flower[["RNA"]]$counts[1:5, 1:5]
+
+colnames(data_flower[["integrated"]]$data) |> tail()
+
+data_flower@meta.data |> View()
+
+# Ex. in count data: row identifier "AT1G01010", column identifier "AAACCCAAGCAAACAT-1_1" 
+# --- "AT1G01010"             --- TAIR locus identifier for the NAC001 gene in the model plant Arabidopsis thaliana
+# --- "AAACCCAAGCAAACAT-1_1"  --- 16-character single-cell barcode generated using the 10x Genomics Chromium platform.
+# The suffix -1_1 indicates the sample multiplexing library configuration or the batch alignment lane designation
+```
+
+# Extract scRNA counts
+
+```{r}
+# (Seurat v5 syntax)
+counts_raw <- data_flower[["RNA"]]$counts
+counts_norm <- data_flower[["RNA"]]$data
+
+counts_raw
+counts_norm
+```
+
+How data is created: 
+
+```{r, eval=FALSE}
+# 1. Create the object from a count matrix
+pbmc <- CreateSeuratObject(counts = pbmc.data, project = "pbmc3k", min.cells = 3, min.features = 200)
+
+# 2. Add metadata columns (like mitochondrial percentage)
+pbmc[["percent.mt"]] <- PercentageFeatureSet(pbmc, pattern = "^MT-")
+
+# 3. View the structure slots 
+slotNames(pbmc)
+
+# 4. Correctly extract expression layers (Seurat v5 syntax)
+raw_counts <- pbmc[["RNA"]]$counts
+normalized_data <- pbmc[["RNA"]]$data
+```
+
+Tutorial for generating PCs and plotting clusters:
+https://hbctraining.github.io/scRNA-seq/lessons/07_SC_clustering_cells_SCT.html 
+
+
