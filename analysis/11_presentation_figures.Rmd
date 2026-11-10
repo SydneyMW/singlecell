@@ -380,6 +380,79 @@ ggplot(specific_long, aes(bio1, score)) +
        x = "site BIO1 (C)", y = "score minus genome-wide")
 ```
 
+# 9. Stage B per cell type
+
+The score for each cell type on its own, PS(j, c), plotted against site BIO1 in the same layout as section 8: grey = individual plots, blue = site means, line = least-squares fit to the site means. All panels share one y-axis so the cell types can be compared directly. Panel titles give the Stage A q-values (matched / circular).
+
+```{r stage_b_celltype_helpers}
+stage_a_lookup <- stage_b$stage_a_table
+celltype_title <- function(cell_type) {
+  row <- stage_a_lookup[stage_a_lookup$cell_type == cell_type, ]
+  sprintf("%s\nq = %.3f / %.3f", cell_type, row$q_matched, row$q_circular)
+}
+# Long table: one row per plot and cell type, for one score matrix (plots x cell types)
+celltype_long <- function(score_matrix, cell_types) {
+  do.call(rbind, lapply(cell_types, function(cell_type) {
+    data.frame(cell_type = celltype_title(cell_type), sample_name = rownames(score_matrix),
+               site = plot_summary$site, bio1 = plot_summary$bio1, score = score_matrix[, cell_type])
+  }))
+}
+plot_celltype_scores <- function(plot_scores, title, subtitle, y_label, ncol,
+                                 caption = "PS = sum_g W(g,c) z(g) dp(g) / sum_g W(g,c) for one cell type c; dp = change in lead-SNP frequency from the founders. Panel q: Stage A matched / circular.") {
+  plot_scores$cell_type <- factor(plot_scores$cell_type, levels = unique(plot_scores$cell_type))   # Stage A order
+  site_scores <- aggregate(score ~ cell_type + site + bio1, data = plot_scores, FUN = mean)
+  site_r <- do.call(rbind, lapply(split(site_scores, site_scores$cell_type), function(rows)
+    data.frame(cell_type = rows$cell_type[1], r = cor(rows$score, rows$bio1))))
+  ggplot(plot_scores, aes(bio1, score)) +
+    geom_hline(yintercept = 0, colour = axis_ink, linewidth = 0.5) +
+    geom_point(colour = col_context, alpha = 0.35, size = 1.3, position = position_jitter(width = 0.12, height = 0, seed = 1)) +
+    geom_smooth(data = site_scores, method = "lm", se = FALSE, colour = ink_secondary, linewidth = 0.6, formula = y ~ x) +
+    geom_point(data = site_scores, colour = col_focus, size = 2.6) +
+    geom_text(data = site_r, aes(x = -Inf, y = Inf, label = sprintf("site r = %.2f", r)), hjust = -0.15, vjust = 1.5,
+              size = 3.8, colour = ink_secondary) +
+    facet_wrap(~ cell_type, ncol = ncol) +
+    labs(title = title, subtitle = subtitle, x = "site BIO1, mean annual temperature (C)", y = y_label,
+         caption = caption) +
+    theme(strip.text = element_text(lineheight = 1.05))
+}
+```
+
+## Significant cell types (q <= 0.05 under both nulls)
+
+```{r stage_b_pcs_significant, fig.height=5.2}
+significant_types <- stage_b$selected_cell_types$significant
+plot_celltype_scores(celltype_long(stage_b$scores$significant, significant_types),
+                     title = "Polygenic climate score per cell type: Guard and Stele",
+                     subtitle = "Each cell type scored on its own; scores track site temperature by construction",
+                     y_label = "polygenic climate score", ncol = 2)
+```
+
+## Relaxed set (q <= 0.25 under both nulls; exploratory)
+
+```{r stage_b_pcs_relaxed, fig.width=12, fig.height=7.4}
+relaxed_types <- stage_b$selected_cell_types$relaxed
+plot_celltype_scores(celltype_long(stage_b$scores$relaxed, relaxed_types),
+                     title = sprintf("Polygenic climate score for the %d cell types passing the relaxed threshold", length(relaxed_types)),
+                     subtitle = sprintf("q <= %.2f under both Stage A nulls (exploratory; ordered by Stage A circular z)", relaxed_q),
+                     y_label = "polygenic climate score", ncol = 4)
+```
+
+How similar are these per-cell-type scores across plots? (Pearson r between cell types, all 355 plots.)
+
+```{r stage_b_pcs_relaxed_correlation}
+round(cor(stage_b$scores$relaxed[, relaxed_types]), 3)
+```
+
+The same seven cell types after subtracting the genome-wide reference score (the cell-type-specific part, as in the last figure of section 8):
+
+```{r stage_b_specific_relaxed, fig.width=12, fig.height=7.4}
+plot_celltype_scores(celltype_long(stage_b$specific$relaxed, relaxed_types),
+                     title = "Relaxed set, genome-wide signal removed: what is specific to each cell type",
+                     subtitle = "Score minus the genome-wide reference score; not yet validated",
+                     y_label = "score minus genome-wide", ncol = 4,
+                     caption = "PS(c) minus the genome-wide reference score (all cell types' weights together). Panel q: Stage A matched / circular.")
+```
+
 # Key numbers
 
 ```{r key_numbers}
