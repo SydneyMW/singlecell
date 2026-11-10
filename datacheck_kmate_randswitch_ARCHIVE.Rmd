@@ -1,0 +1,166 @@
+---
+title: "Data check (archived): kmate randswitch frequencies and LD-pruned coverage"
+output:
+  html_document:
+    toc: true
+---
+
+**Status: ARCHIVED, 10 Nov 2026. Do not use for Stage B.**
+
+This file records why Stage B in `1_atlas_pipeline_and_qc_4.Rmd` (Part 10) uses the un-switched hapFIRE frequency files, not the LD-pruned file or the kmate randswitch files.
+
+- The data files are in `external/deltas/kmate (do not use)/`, together with every output derived from them.
+- Every chunk is `eval=FALSE`. They need objects from the main Rmd: `gene_stat`, `snp_table`, `analysed_samples`, `founder_freq_path`.
+
+**Summary**
+
+1. **LD-pruned file.** It contains only 641 of 27,086 gene lead SNPs and 209 of 5,574 block lead SNPs, so it cannot carry Stage B. Its overlap is used as a validation set in Part 10.
+2. **kmate randswitch tray and seed files.**
+   - The rows line up (tray rows = seed rows + header).
+   - 3,611 lead SNPs are missing (call-set difference), and 3 analysed plots are missing.
+   - Most importantly, the counted allele is switched at random per SNP. The orientation check is 0.51, against 0.94 for the LD-pruned file.
+   - The switch could not be undone from the data, so these files were replaced by hapFIRE.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, eval = FALSE)
+library(data.table)
+external_directory <- "external"
+kmate_directory    <- file.path(external_directory, "deltas", "kmate (do not use)")
+```
+
+# 1. Coverage of lead SNPs in the LD-pruned file
+
+Only 641 of 27,086 gene lead SNPs (2.4%) and 209 of 5,574 block lead SNPs (3.7%) are in the LD-pruned file, so it can’t carry Stage B. Using it would also bias the score toward genes whose lead SNP happens to survive pruning. At the time, the kmate tray and seed files were chosen instead (section 2). They were later replaced by the un-switched hapFIRE files, which contain all 27,086 lead SNPs.
+
+```{r check_deltas_ld_pruned, eval=FALSE}
+# Summary, LD-pruned dataset: contains avg deltas PER site-generation, pooled over plot
+# Creates allele_frequencies_5years_summary_LDpruned
+# contains 13985 unique SNPs, 11987 of which are found within snp_gene reference
+# load("/Users/sydneywoods/Library/CloudStorage/GoogleDrive-sydney_woods@berkeley.edu/Shared drives/MOI-LAB/PROJECTS/grenenet/GrENE-net_PHASE2/grenephase2-analyses/data/allele_frequencies_5years_summary_LDpruned.rda")
+
+# Long, LD-pruned dataset: contains PER site-generation-plot
+# creates p_ld_long?
+load("/Users/sydneywoods/Library/CloudStorage/GoogleDrive-sydney_woods@berkeley.edu/Shared drives/MOI-LAB/PROJECTS/grenenet/GrENE-net_PHASE2/grenephase2-analyses/data/allele_frequencies_5years_long_LDpruned.rda")   # shared drive, read only; no local copy
+
+# Wide, LD-pruned dataset:
+# creates p_ld_wide (and log2_expressed and log2_normalized - ignore these)
+load(file.path(external_directory, "grene", "allele_frequencies_5years_wide_LDpruned.rda"))   # local copy
+
+# View(allele_frequencies_5years_summary_LDpruned)
+View(allele_frequencies_5years_long_LDpruned)
+long <- allele_frequencies_5years_long_LDpruned
+
+# unique genes
+unique(gene_stat$gene_id) |> length() # [1] 35335
+
+# lead SNPs for each gene
+lead_snps_lfmm <- unique(gene_stat$lead_snp)
+lead_snps_lfmm |> length() # [1] 27086
+
+# limited to one lead SNP per LD block
+lead_snps_lfmm_block <- unique(snp_table$snp)
+lead_snps_lfmm_block |> length() # [1] 5574
+
+# SNPs in 5 year PRUNED dataset (given by Moi)
+snps_pruned <- unique(allele_frequencies_5years_long_LDpruned$snp)
+snps_pruned_summary <- unique(allele_frequencies_5years_summary_LDpruned$snp)
+
+# Check which LFMM lead SNPs are found in snps_pruned
+length(which(lead_snps_lfmm %in% snps_pruned)) # [1] 641
+length(which(!lead_snps_lfmm %in% snps_pruned)) # [1] 26445
+
+# Check which LFMM lead SNPs PER BLOCK are found in snps_pruned
+length(which(lead_snps_lfmm_block %in% snps_pruned)) # [1] 209
+length(which(!lead_snps_lfmm_block %in% snps_pruned)) # [1] 5365
+```
+
+# 2. kmate randswitch files
+
+```{r kmate_paths}
+seed_t0   <- file.path(kmate_directory, "PHASE_1_2_COMBINED_kmate_allele_frequency_seedmix_randswitch.csv")
+tray_t1_5 <- file.path(kmate_directory, "PHASE_1_2_COMBINED_kmate_allele_frequency_trays_randswitch.csv")
+# originals: MOI-LAB shared drive, .../data-intermediate/linked_selection_curves/kmate_version/ (view only)
+```
+
+- **Tray rows = seed rows.** The tray file has 2,510,846 lines, which is the seed file's 2,510,845 data rows plus a header. Row k of one is row k of the other.
+- **Missing lead SNPs.** 23,475 of 27,086 gene lead SNPs are in the seed file as class `snp`. The other 3,611 (13.3%) are a call-set difference, not an ID bug:
+  - 11.3% of all LFMM SNP IDs are absent from the seed file, evenly across chromosomes.
+  - About 3% are present but classed `smallindel` or `sv`.
+  - A ±1 position offset does not recover them (0.887 match at offset 0, at most 0.043 at any other offset).
+- **Missing plots.** Three analysed plots are not columns of the tray file: 13_3_10, 33_1_1 and 43_2_1. They are columns of `external/grene/allele_frequencies_5years_wide_LDpruned.rda`, whose object loads as `p_ld_wide`. (hapFIRE has all 355.)
+
+- **Extraction.** `extract_lead_rows.sh` kept all 23,475 lead rows for 352 plots (7 min), written to `external/deltas/lead_rows_plot_freq.csv`. Tray frequencies agree with the seed founder frequencies: cor(founder, plot mean) = 0.995.
+- **Allele polarity (resolved by switching to hapFIRE).** The "randswitch" files flip the counted allele at random per SNP, so their polarity does not match LFMM's.
+  - Orientation check, share of SNPs where sign(cor(freq, BIO1)) = sign(z): 0.51 in the tray file (top 500 lead SNPs) versus 0.94 in the LD-pruned file. LFMM was run on the un-switched polarity.
+  - On the 538 SNPs shared with the LD-pruned file, about half are flipped: per-SNP cor across plots is above 0.8 for 35% and below -0.8 for 32%.
+  - Folding to the minor allele does not recover the original polarity (69% agreement).
+  - Needed before Stage B: the per-SNP switch key, or the un-switched tray and seed files. Do not orient SNPs by their own correlation with BIO1; that is circular.
+  - The extracted table is kept, renamed, as `external/deltas/lead_snps_plot_freq_randswitch_UNORIENTED.csv`, so that `10_load_allele_frequencies` does not pick it up.
+
+## Lead rows and founder frequencies from the kmate seed file
+
+The outputs were archived as `lead_rows.txt` and `founder_allele_freq_kmate.csv`.
+
+```{r kmate_seed_lead_rows, eval=FALSE}
+# SUPERSEDED (kmate randswitch, random polarity): kept for the record; outputs moved to external/deltas/kmate (do not use)/
+seed_path = seed_t0
+library(data.table)
+
+seed <- fread(seed_path)                     # comma-separated, 4 columns
+colnames(seed)                               # [1] "chrom"  "pos"    "class"  "X0_0_0"
+setnames(seed, 1:4, c("chr", "pos", "class", "founder_freq"))
+seed[, row := .I]                            # row k here = row k of the tray file
+seed[, snp_id := paste0(sub("^Chr", "", chr), "_", pos)]
+stopifnot(!anyDuplicated(seed[class == "snp", snp_id]))
+
+lead_rows <- seed[class == "snp" & snp_id %in% lead_snps_lfmm, .(snp_id, row)]
+nrow(lead_rows)                              # how many of the 27,086 lead SNPs are in the seed file
+writeLines(as.character(lead_rows$row), file.path(kmate_directory, "lead_rows.txt"))
+# plot_samples.txt: same list as Part 10
+fwrite(seed[lead_rows$row, .(snp_id, founder_freq)], file.path(kmate_directory, "founder_allele_freq_kmate.csv"))
+```
+
+## Diagnostics run on 10 Nov 2026
+
+Run from the project folder. The results are in the notes above.
+
+```{bash kmate_line_count}
+wc -l "external/deltas/kmate (do not use)/PHASE_1_2_COMBINED_kmate_allele_frequency_trays_randswitch.csv"   # 2510846 = 2510845 seed rows + header
+```
+
+```{r kmate_id_offset_check}
+# Are LFMM SNP IDs missing from the seed file because positions are shifted?
+seed <- fread(seed_t0, select = 1:3); setnames(seed, c("chr", "pos", "class")); seed[, chr := sub("^Chr", "", chr)]
+g <- fread(file.path(external_directory, "grene", "lfmm_bio1_k16_results_with_effect_sizes.csv"), select = "snp_id")
+g[, c("chr", "pos") := tstrsplit(snp_id, "_", type.convert = TRUE)][, chr := as.character(chr)]
+setkey(seed, chr, pos)
+sapply(-2:2, function(off) mean(!is.na(seed[.(g$chr, g$pos + off), class, on = .(chr, pos)])))   # 0.037 0.043 0.887 0.018 0.036
+```
+
+```{bash kmate_extract}
+cd "external/deltas/kmate (do not use)"
+bash ../../../extract_lead_rows.sh PHASE_1_2_COMBINED_kmate_allele_frequency_trays_randswitch.csv lead_rows.txt ../plot_samples.txt lead_rows_plot_freq.csv
+# 3 of 355 requested plots are not in the header; kept 23475 rows, 352 plot columns
+```
+
+```{r kmate_polarity_checks}
+f <- fread(file.path(kmate_directory, "lead_snps_plot_freq_randswitch_UNORIENTED.csv"))   # snp_id + 352 plots
+plots <- setdiff(names(f), "snp_id")
+
+# (a) per-SNP agreement with the LD-pruned file: bimodal = random allele switching
+e <- new.env(); load(file.path(external_directory, "grene", "allele_frequencies_5years_wide_LDpruned.rda"), envir = e)
+p <- as.data.table(e$p_ld_wide)
+shared <- intersect(f$snp_id, p$snp)
+A <- as.matrix(f[match(shared, snp_id), ..plots]); B <- as.matrix(p[match(shared, snp), ..plots])
+r <- sapply(seq_along(shared), function(i) { ok <- is.finite(A[i, ]) & is.finite(B[i, ]); if (sum(ok) < 10) NA else cor(A[i, ok], B[i, ok]) })
+c(shared = length(shared), share_r_above_0.8 = mean(r > 0.8, na.rm = TRUE), share_r_below_minus_0.8 = mean(r < -0.8, na.rm = TRUE))   # 538, 0.35, 0.318
+
+# (c) orientation check against LFMM z (top 500 lead SNPs by |z|)
+g <- fread(file.path(external_directory, "grene", "lfmm_bio1_k16_results_with_effect_sizes.csv"))
+g[, z := sign(effect_size) * qnorm(pmax(p_value, 1e-300) / 2, lower.tail = FALSE)]
+b1 <- analysed_samples$bio1[match(plots, analysed_samples$sample_name)]
+z  <- g$z[match(f$snp_id, g$snp_id)]; top <- order(-abs(z))[1:500]
+M  <- as.matrix(f[, ..plots])
+rr <- apply(M[top, ], 1, function(x) { ok <- is.finite(x); if (sd(x[ok]) == 0) NA else cor(x[ok], b1[ok]) })
+mean(sign(rr) == sign(z[top]), na.rm = TRUE)   # 0.51 (LD-pruned file: 0.94)
+```

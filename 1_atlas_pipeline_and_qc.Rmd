@@ -1,0 +1,1325 @@
+---
+title: "Step 1: Single Cell Atlas -- Pipeline and Quality Control"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+# Overview and status
+
+Goal: build a gene x (organ \| stage \| cell type) expression atlas from Lee et al. 2025 (GSE226097), compute per-gene cell-type specificity (tau, tau_cell), and validate that the cell-type labels in the deposited objects can be trusted. This feeds Aim 2 (cell-type enrichment of genome-environment scan signal) and the replication of grant Fig 4B.
+
+**How this file is organized**
+
+- Parts 1-4 are the pipeline (pseudobulk, harmonize, normalize, tau). Heavy rebuild chunks run only when `rebuild_atlas <- TRUE` in the setup chunk; everything else loads saved objects.
+- Parts 5-6 are QC checks. **Every QC chunk has `eval=FALSE` by default**; run them interactively one at a time (or flip a single chunk to `eval=TRUE`).
+- Part 7 is the tau variants. Part 8 lists open issues.
+- Element names inside the saved pseudobulk objects (`pb`, `ncells`, `libsize`, `info`, `genes`, `labels`) are kept as-is so existing `.rds` files still load. Local variables use full words.
+
+**Status of each step**
+
+| Step | Status | Key result / caveat |
+|------------------------|------------------------|------------------------|
+| 1\. Pseudobulk 10 Seurat files by organ, stage, cell type | Done | Counts summed with a sparse indicator matrix; stage parsed from file name (stem 37d, flower 42d, silique 47d). Cell order assumption (meta.data rows equal count columns) verified on stem. |
+| 2\. Harmonize labels | Done | `label_map` unifies spelling and merges some labels; "Unannotated" columns are excluded later. |
+| 3\. Unify genes | Done | 27,522 unique genes across files, 17,942 shared by all. Working with the union (zero-filled). |
+| 4\. Combine into one atlas | Done | Columns named `organ|stage|celltype`; `ncells` and `libsize` stored. `verify_atlas_against_raw` (QC) not yet reported. |
+| 5\. Normalize (CPM and TPM) | Done | TPM uses merged exon length from Araport11 GTF. Normalize all columns, then filter (\>= 50 cells, not Unannotated), then pool by cell type. |
+| 6\. Tau (pooled cell type), CPM and TPM versions | Computed, low confidence | See open issues: pooled tau is confounded with organ/stage breadth, expression threshold, and label problems. |
+| 7\. Library size, composition, clustering QC | Done | Library size scales with cell count; organ and stage dominate clustering and release does not override them; seed 125d is not a composition artifact. |
+| 8\. Known marker checks | Done, discordant | Literature markers (Supplementary Table 1) do not rank in the expected columns in several contexts. |
+| 9\. Label validation | In progress | Raw-object checks and permutation tests show the discordance is real but localized (flower, stem, seedling 3d, possibly seed 125d). |
+| 10\. Within-context tau, organ-breadth covariate | Not started | Code drafted in Part 7. |
+| 11\. Fig 4B (needs pi_n/pi_s from 1001 Genomes), envt_scan integration | Not started |  |
+
+# Setup
+
+```{r 0_setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(Seurat)
+library(Matrix)
+library(flextable)
+library(pheatmap)
+
+# ---- Paths -----------------------------------------------------------------
+atlas_input_directory <- '/Users/sydneywoods/Library/CloudStorage/GoogleDrive-sydney_woods@berkeley.edu/Shared drives/MOI-LAB/PROJECTS/grenenet/GrENE-net_PHASE2/grenephase2-analyses/data-external/lee_et_al_2025_single_cell_atlas/'
+pseudobulk_directory  <- "pseudobulk"   # one small .rds per atlas file, plus the combined atlas objects
+external_directory    <- "external"     # Araport11 GTF, marker-set csv
+
+# ---- Switches --------------------------------------------------------------
+rebuild_atlas  <- FALSE   # TRUE: rerun the heavy pseudobulk / harmonize / combine steps (Parts 1-2)
+run_qc         <- TRUE   # TRUE: run all qc checks
+atlas_choice   <- "union" # "union" (zero-fill genes missing from a file) or "intersect" (shared genes only)
+normalization  <- "tpm"   # "tpm" or "cpm" -- which normalization feeds tau and the QC checks
+LABEL_COLUMN   <- "CellType"  # metadata column holding the deposited cell-type label
+
+# Tutorial for generating PCs and plotting clusters:
+# <https://hbctraining.github.io/scRNA-seq/lessons/07_SC_clustering_cells_SCT.html>
+```
+
+```{r 0_atlas_file_list}
+atlas_files <- list.files(atlas_input_directory, pattern = "^GSE226097_.*\\.rds$", full.names = TRUE)
+basename(atlas_files)   # 10 files
+```
+
+## Helper functions
+
+```{r 0_helper_functions}
+# Parse "GSE226097_seedling_6d_230221.rds" -> organ = seedling, stage = 6d, release = 230221.
+# Flower, silique and stem file names carry no stage; the paper gives stem 37 d, flower 42 d, silique 47 d.
+parse_name <- function(file_path) {
+  parts <- strsplit(sub("\\.rds$", "", basename(file_path)), "_")[[1]]
+  parts <- parts[-1]                                  # drop GSE226097
+  release <- tail(parts, 1)
+  middle  <- head(parts, -1)
+  organ   <- middle[1]
+  stage <- if (length(middle) > 1) {
+    middle[2]
+  } else if (organ == "stem") {
+    "37d"
+  } else if (organ == "flower") {
+    "42d"
+  } else if (organ == "silique") {
+    "47d"
+  } else {
+    "NA"
+  }
+  list(organ = organ, stage = stage, release = release)
+}
+
+# Read one Seurat object and its raw RNA counts (Seurat v5 uses layer=, v4 uses slot=).
+read_seurat_counts <- function(file_path) {
+  seurat_object <- readRDS(file_path)
+  counts <- tryCatch(GetAssayData(seurat_object, assay = "RNA", layer = "counts"),
+                     error = function(e) GetAssayData(seurat_object, assay = "RNA", slot = "counts"))
+  list(seurat_object = seurat_object, counts = counts)
+}
+
+# Cell-type specificity index (Yanai et al. 2005): 0 = ubiquitous, 1 = specific to one column.
+# Input is a numeric vector of (log-scale) expression across cell types.
+calculate_tau <- function(expression_values) {
+  if (max(expression_values) == 0) return(NA_real_)
+  sum(1 - expression_values / max(expression_values)) / (length(expression_values) - 1)
+}
+
+# Average the normalized columns that share a group label (unweighted mean of columns).
+# Works on any genes x columns matrix (CPM, TPM, or log2 values).
+pool_columns_by_group <- function(normalized_matrix, group_labels) {
+  group_labels <- factor(group_labels)
+  indicator <- Matrix::sparseMatrix(i = seq_along(group_labels), j = as.integer(group_labels), x = 1,
+                                    dims = c(length(group_labels), nlevels(group_labels)),
+                                    dimnames = list(colnames(normalized_matrix), levels(group_labels)))
+  indicator <- t(t(indicator) / Matrix::colSums(indicator))
+  as.matrix(normalized_matrix %*% indicator)
+}
+```
+
+# Part 1: Pseudobulk each Seurat file
+
+**Summary so far.** Each file is a Seurat object (assays RNA and integrated; labels in `meta.data$CellType`; cluster ids in `seurat_clusters`). Raw RNA counts are summed per label with a sparse indicator matrix, so only one file needs to be in memory at a time. Pseudobulk is by cell type within each organ/stage file (no per-individual stratification: the deposited objects have no sample column, only library suffixes). Output: one `_pb.rds` per file.
+
+```{r 1_pseudobulk_one_file_function}
+pseudobulk_one <- function(file_path) {
+  file_info <- parse_name(file_path)
+  loaded <- read_seurat_counts(file_path)
+  seurat_object <- loaded$seurat_object
+  counts <- loaded$counts
+  stopifnot(LABEL_COLUMN %in% colnames(seurat_object@meta.data))
+
+  # Counts must be integer-valued
+  sampled_values <- counts@x[seq_len(min(1e5, length(counts@x)))]
+  if (any(sampled_values != round(sampled_values))) warning(basename(file_path), ": counts are not integers, check the assay")
+
+  labels <- as.character(seurat_object@meta.data[[LABEL_COLUMN]])
+  # labels <- paste(seurat_object@meta.data[[SAMPLE_COLUMN]], labels, sep = "~")  # if we later pseudobulk by sample and cell type
+  cells_per_label <- table(labels)
+
+  # Memory-light sum per group: counts %*% sparse indicator matrix.
+  # Assumes the cell order of meta.data equals the column order of counts (checked in the QC chunk below).
+  stopifnot(identical(rownames(seurat_object@meta.data), colnames(counts)))
+  label_factor <- factor(labels)
+  indicator <- sparseMatrix(i = seq_along(label_factor), j = as.integer(label_factor), x = 1,
+                            dims = c(length(label_factor), nlevels(label_factor)),
+                            dimnames = list(colnames(counts), levels(label_factor)))
+  pseudobulk_counts <- counts %*% indicator
+  colnames(pseudobulk_counts) <- paste(file_info$organ, file_info$stage, levels(label_factor), sep = "|")
+
+  result <- list(
+    pb     = pseudobulk_counts,
+    ncells = setNames(as.integer(cells_per_label[levels(label_factor)]), colnames(pseudobulk_counts)),
+    info   = file_info,
+    genes  = rownames(counts),
+    labels = sort(unique(labels))
+  )
+  rm(seurat_object, counts, indicator); gc()
+  result
+}
+```
+
+```{r 1_pseudobulk_all_files, eval=rebuild_atlas}
+# Set rebuild_atlas <- TRUE in the setup chunk to rerun. Each output file is overwritten.
+dir.create(pseudobulk_directory, showWarnings = FALSE)
+for (file_path in atlas_files) {
+  output_path <- file.path(pseudobulk_directory, sub("\\.rds$", "_pb.rds", basename(file_path)))
+  pseudobulk_result <- pseudobulk_one(file_path)
+  if (pseudobulk_result$info$organ %in% c("flower", "stem", "silique")) {
+    # add the stage to the file name: "stem_" -> "stem_37d_"
+    output_path <- gsub(pseudobulk_result$info$organ,
+                        paste0(pseudobulk_result$info$organ, "_", pseudobulk_result$info$stage), output_path)
+  }
+  saveRDS(pseudobulk_result, output_path)
+  print(paste0("Labels in ", basename(file_path), " --- ", paste0(pseudobulk_result$labels, collapse = "; ")))
+}
+```
+
+Labels found in each file (raw), used to design `label_map` in Part 2:
+
+```         
+GSE226097_flower_250805      Anther; Developing ovule; Epidermal; Gynoecium and developing ovule; Male meiocyte; Pollen; Tapetum; Unknown; Vascular
+GSE226097_rosette_21d_230221 Epidermal; Guard; Meristematic; Stele; Unannotated
+GSE226097_rosette_30d_230221 Epidermal; Guard; Meristematic; Mesophyll; Stele; Unannotated
+GSE226097_seed_0d_230221     Epidermal; Guard; Meristematic; Seed_coat; Stele; Unannotated
+GSE226097_seed_125d_250805   Dividing; Embryo radicle ; Embryo, abaxial leaf primordia; Epidermal; Mesophyll; Mesophyll (seed cotyledons); Phloem; Root stele; Seed coat; Unknown; Vascular
+GSE226097_seedling_12d_230221 Epidermal; Guard; Mesophyll; Stele; Unannotated
+GSE226097_seedling_3d_250805 Dividing; Epidermis; Mesophyll; Phloem; Phloem parenchyma; Trichoblast; Unknown; Vascular
+GSE226097_seedling_6d_230221 Epidermal; Guard; Meristematic; Mesophyll; Stele
+GSE226097_silique_230221     Epidermal; Guard; Mature_silique; Meristematic; Seed_(silique); Stele; Young_silique
+GSE226097_stem_250805        Cambium; Epidermal; Guard; Phloem; Trichome; Unknown; Vascular; Xylem
+```
+
+### QC: cell order and library suffixes in a raw object
+
+**Question.** Are the library suffixes on barcodes (-1_1, -1_2, ...) distinguishing libraries (technical splits), and does meta.data order equal count-matrix order? Both are assumptions of the pseudobulk step.
+
+**Result so far.** Suffixes appear to be technical library splits (bare barcodes reappear across libraries at a very low rate, about 0.13%). Cell order verified identical on stem. Rerun on any file by changing `qc_file`.
+
+```{r 1_qc_library_suffix_and_cell_order, eval=run_qc}
+qc_file <- file.path(atlas_input_directory, "GSE226097_flower_250805.rds")
+loaded <- read_seurat_counts(qc_file)
+
+identical(rownames(loaded$seurat_object@meta.data), colnames(loaded$counts))   # must be TRUE
+
+library_suffix <- sub(".*_", "", colnames(loaded$counts))
+table(library_suffix)
+table(library_suffix, loaded$seurat_object@meta.data[[LABEL_COLUMN]])
+
+bare_barcode <- sub("_[0-9]+$", "", colnames(loaded$counts))
+mean(duplicated(bare_barcode))     # > 0 means the suffix is distinguishing libraries
+rm(loaded); gc()
+```
+
+# Part 2: Harmonize labels, unify genes, combine
+
+**Summary so far.** Label spelling is unified and a few labels are merged (see `label_map`). Mesophyll (seed cotyledons) is merged into Mesophyll; Gynoecium and developing ovule into Developing ovule; Phloem parenchyma into Phloem; Root stele into Stele; Unknown into Unannotated (excluded later). Silique labels (Young, Mature, Seed) are kept separate. Dividing, Embryo radicle and Embryo/abaxial leaf primordia are kept as their own labels (option: merge into Meristematic). Genes: union (27,522) is zero-filled for genes missing from a file; intersection (17,942) is also built. The combined atlas stores raw pseudobulk counts, cell counts and library sizes per column. Library size is stored before any gene subsetting.
+
+```{r 2_read_pseudobulk_files, eval=rebuild_atlas}
+pseudobulk_files   <- list.files(pseudobulk_directory, pattern = "_pb\\.rds$", full.names = TRUE)
+pseudobulk_results <- lapply(pseudobulk_files, readRDS)
+sort(unique(unlist(lapply(pseudobulk_results, `[[`, "labels"))))   # raw labels, to design the map
+```
+
+```{r 2_label_map}
+label_map <- c(
+  # Formatting
+  "Seed_coat"                      = "Seed coat",
+  "Unknown"                        = "Unannotated",
+  "Epidermal"                      = "Epidermis",
+
+  # Silique labels all come from a single-stage file; kept separate for now
+  "Seed_(silique)"                 = "Silique seed",    # OPTION: "Silique"
+  "Mature_silique"                 = "Mature silique",  # OPTION: "Silique"
+  "Young_silique"                  = "Young silique",   # OPTION: "Silique"
+
+  # Both appear in seed_125d; aggregated
+  "Mesophyll (seed cotyledons)"    = "Mesophyll",
+
+  # Stele and root stele
+  "Root stele"                     = "Stele",
+
+  # Both appear in flower; aggregated
+  "Gynoecium and developing ovule" = "Developing ovule",
+
+  # Both appear in seedling_3d; aggregated
+  "Phloem parenchyma"              = "Phloem",
+
+  # "Dividing" appears in seed and seedling files. OPTION: "Meristematic"
+  "Dividing"                       = "Dividing",
+
+  # "Xylem" and "Vascular" appear in the same file; kept separate for now.
+  # "Embryo radicle" is a preliminary root and "Embryo, abaxial leaf primordia" a leaf primordium (option: Meristematic).
+  "Embryo radicle "                = "Embryo radicle",   # note the trailing space in the raw label
+  "Embryo radicle"                 = "Embryo radicle",
+  "Embryo, abaxial leaf primordia" = "Embryo, abaxial leaf primordia"
+)
+```
+
+```{r 2_harmonize_labels_function, eval=rebuild_atlas}
+harmonize_labels <- function(pseudobulk_result, label_map) {
+  pseudobulk_counts <- pseudobulk_result$pb
+  name_parts <- strsplit(colnames(pseudobulk_counts), "|", fixed = TRUE)        # organ | stage | celltype
+  prefix   <- vapply(name_parts, function(p) paste(p[1:2], collapse = "|"), "")
+  celltype <- trimws(vapply(name_parts, function(p) paste(p[-(1:2)], collapse = "|"), ""))
+  is_mapped <- celltype %in% names(label_map)
+  celltype[is_mapped] <- unname(label_map[celltype[is_mapped]])
+
+  new_names <- paste(prefix, celltype, sep = "|")
+  new_group <- factor(new_names, levels = unique(new_names))
+
+  # Sum counts and cell numbers for columns that now share a name
+  indicator <- sparseMatrix(i = seq_along(new_group), j = as.integer(new_group), x = 1,
+                            dims = c(length(new_group), nlevels(new_group)),
+                            dimnames = list(colnames(pseudobulk_counts), levels(new_group)))
+  old_cell_counts <- pseudobulk_result$ncells[colnames(pseudobulk_counts)]
+
+  pseudobulk_result$pb     <- pseudobulk_counts %*% indicator
+  pseudobulk_result$ncells <- setNames(as.integer(tapply(old_cell_counts, new_group, sum)), levels(new_group))
+  pseudobulk_result$labels <- sort(unique(celltype))
+  pseudobulk_result
+}
+
+pseudobulk_harmonized <- lapply(pseudobulk_results, harmonize_labels, label_map = label_map)
+names(pseudobulk_harmonized) <- sub("_pb\\.rds$", "", basename(pseudobulk_files))
+sort(unique(unlist(lapply(pseudobulk_harmonized, `[[`, "labels"))))   # recheck labels
+```
+
+```{r 2_gene_overlap_across_files, eval=rebuild_atlas}
+gene_sets <- lapply(pseudobulk_harmonized, `[[`, "genes")
+all(sapply(gene_sets, identical, gene_sets[[1]]))   # FALSE: gene sets differ across files
+
+shared_genes <- gene_sets[[1]]
+all_genes    <- gene_sets[[1]]
+for (i in seq_along(gene_sets)) {
+  shared_genes <- intersect(shared_genes, gene_sets[[i]])
+  all_genes    <- union(all_genes, gene_sets[[i]])
+  cat(paste0("gene set #", i, ": ", length(gene_sets[[i]]), " genes\t",
+             length(shared_genes), " shared\t", length(all_genes), " total\n"))
+}
+```
+
+**Option 1:** genes shared by all files (intersection).
+
+```{r 2_build_intersect_atlas, eval=rebuild_atlas}
+pseudobulk_intersect <- lapply(pseudobulk_harmonized, function(pseudobulk_result) {
+  stopifnot(all(shared_genes %in% rownames(pseudobulk_result$pb)))   # fail loudly if a gene is missing
+  pseudobulk_result$pb    <- pseudobulk_result$pb[shared_genes, , drop = FALSE]
+  pseudobulk_result$genes <- shared_genes
+  pseudobulk_result
+})
+stopifnot(all(sapply(pseudobulk_intersect, function(r) identical(rownames(r$pb), shared_genes))))
+for (i in seq_along(pseudobulk_intersect)) {
+  pseudobulk_intersect[[i]]$libsize <- Matrix::colSums(pseudobulk_intersect[[i]]$pb)   # for normalization later
+}
+```
+
+**\
+Option 2:** all genes found in any file (union); a gene missing from a file is assumed to have zero counts.
+
+```{r 2_build_union_atlas, eval=rebuild_atlas}
+pseudobulk_union <- lapply(pseudobulk_harmonized, function(pseudobulk_result) {
+  file_genes <- rownames(pseudobulk_result$pb)
+  stopifnot(!anyDuplicated(file_genes))                 # duplicated ids would be summed below
+
+  # all_genes x file_genes selector: row i has a 1 where all_genes[i] is this file's gene j
+  selector <- sparseMatrix(i = match(file_genes, all_genes), j = seq_along(file_genes), x = 1,
+                           dims = c(length(all_genes), length(file_genes)))
+  full_counts <- selector %*% pseudobulk_result$pb      # genes absent from this file become all-zero rows
+  rownames(full_counts) <- all_genes
+  colnames(full_counts) <- colnames(pseudobulk_result$pb)
+
+  pseudobulk_result$pb    <- full_counts
+  pseudobulk_result$genes <- all_genes
+  pseudobulk_result
+})
+stopifnot(all(sapply(pseudobulk_union, function(r) identical(rownames(r$pb), all_genes))))
+for (i in seq_along(pseudobulk_union)) {
+  pseudobulk_union[[i]]$libsize <- Matrix::colSums(pseudobulk_union[[i]]$pb)   # for normalization later
+}
+```
+
+```{r 2_combine_and_save_atlas, eval=rebuild_atlas}
+combine_atlas <- function(pseudobulk_list) {
+  combined_counts <- do.call(cbind, unname(lapply(pseudobulk_list, `[[`, "pb")))
+  cell_counts     <- unlist(unname(lapply(pseudobulk_list, `[[`, "ncells")))
+  library_sizes   <- unlist(unname(lapply(pseudobulk_list, `[[`, "libsize")))
+  stopifnot(identical(names(cell_counts),   colnames(combined_counts)),
+            identical(names(library_sizes), colnames(combined_counts)),
+            !anyDuplicated(colnames(combined_counts)))
+  list(pb = combined_counts, ncells = cell_counts, libsize = library_sizes)
+}
+
+saveRDS(combine_atlas(pseudobulk_intersect), file.path(pseudobulk_directory, "atlas_pseudobulk_all_intersect.rds"))
+saveRDS(combine_atlas(pseudobulk_union),     file.path(pseudobulk_directory, "atlas_pseudobulk_all_union.rds"))
+```
+
+### QC: atlas columns equal raw per-label sums
+
+**Question.** Does every atlas column equal the raw sum of the cells carrying that (harmonized) label in the original file? This is the direct test that the pseudobulk, harmonization and union steps did not scramble labels.
+
+**Result so far.** Not yet reported. Expected: zero rows returned. Requires the union atlas (an intersect atlas lacks some genes); loads each raw file once.
+
+```{r 2_qc_atlas_matches_raw_counts, eval=run_qc}
+verify_atlas_against_raw <- function(file_path, atlas, label_map) {
+  file_info <- parse_name(file_path)
+  loaded <- read_seurat_counts(file_path)
+  stopifnot(identical(rownames(loaded$seurat_object@meta.data), colnames(loaded$counts)))
+
+  labels <- trimws(as.character(loaded$seurat_object@meta.data[[LABEL_COLUMN]]))
+  is_mapped <- labels %in% names(label_map)
+  labels[is_mapped] <- unname(label_map[labels[is_mapped]])
+
+  per_label_results <- do.call(rbind, lapply(sort(unique(labels)), function(label) {
+    column_name <- paste(file_info$organ, file_info$stage, label, sep = "|")
+    reference_sums <- Matrix::rowSums(loaded$counts[, labels == label, drop = FALSE])
+    in_atlas <- column_name %in% colnames(atlas$pb)
+    data.frame(
+      file          = basename(file_path),
+      column        = column_name,
+      in_atlas      = in_atlas,
+      counts_match  = in_atlas && isTRUE(all.equal(as.numeric(atlas$pb[names(reference_sums), column_name]),
+                                                   as.numeric(reference_sums))),
+      ncells_match  = in_atlas && atlas$ncells[column_name] == sum(labels == label),
+      libsize_match = in_atlas && isTRUE(all.equal(as.numeric(atlas$libsize[column_name]), sum(reference_sums)))
+    )
+  }))
+  rm(loaded); gc()
+  per_label_results
+}
+
+atlas_union_for_check <- readRDS(file.path(pseudobulk_directory, "atlas_pseudobulk_all_union.rds"))
+atlas_check_results <- do.call(rbind, lapply(atlas_files, verify_atlas_against_raw,
+                                             atlas = atlas_union_for_check, label_map = label_map))
+subset(atlas_check_results, !(counts_match & ncells_match & libsize_match))   # want zero rows
+```
+
+# Part 3: Normalization and tau
+
+**Summary so far.** Normalization is done on all columns first, then columns are filtered (\>= 50 cells and not "Unannotated"), then pooled by cell type, then tau is computed on log2(x + 1) of the pooled values. CPM divides by stored library size. TPM divides by merged exon length (Araport11 GTF) before scaling to one million per column. Both versions were computed. The filter is defined once and shared by both.
+
+```{r 3_load_atlas}
+atlas <- switch(atlas_choice,
+                union     = readRDS(file.path(pseudobulk_directory, "atlas_pseudobulk_all_union.rds")),
+                intersect = readRDS(file.path(pseudobulk_directory, "atlas_pseudobulk_all_intersect.rds")))
+pseudobulk_counts <- atlas$pb
+dim(pseudobulk_counts)
+```
+
+```{r 3_column_metadata_and_filter}
+column_metadata <- data.frame(
+  column_name  = colnames(pseudobulk_counts),
+  organ        = sub("\\|.*", "", colnames(pseudobulk_counts)),
+  stage        = sub("^[^|]*\\|([^|]*)\\|.*", "\\1", colnames(pseudobulk_counts)),
+  celltype     = sub("^[^|]*\\|[^|]*\\|", "", colnames(pseudobulk_counts)),
+  n_cells      = atlas$ncells[colnames(pseudobulk_counts)],
+  library_size = atlas$libsize[colnames(pseudobulk_counts)]
+)
+column_metadata$context <- paste(column_metadata$organ, column_metadata$stage, sep = "|")   # organ|stage
+table(column_metadata$stage, column_metadata$organ)
+
+# Single definition of which columns are used downstream (CPM and TPM versions share it)
+minimum_cells_per_column <- 50
+keep_column <- column_metadata$celltype != "Unannotated" & column_metadata$n_cells >= minimum_cells_per_column
+table(keep_column)
+column_metadata_kept <- column_metadata[keep_column, ]
+```
+
+## CPM
+
+```{r 3_counts_per_million}
+counts_per_million <- t(t(as.matrix(pseudobulk_counts)) / atlas$libsize[colnames(pseudobulk_counts)]) * 1e6
+range(colSums(counts_per_million))   # sanity check: every column sums to 1e6
+```
+
+## TPM
+
+Gene lengths come from the Araport11 GTF (`Araport11_GTF_genes_transposons.20241001.gtf`; the GFF3 version failed to open).
+
+```{r 3_transcripts_per_million}
+# BiocManager::install(c("GenomicFeatures", "txdbmaker"))
+library(GenomicFeatures)
+library(txdbmaker)
+
+# Gene length: merged exon length per gene
+gene_annotation <- makeTxDbFromGFF(file.path(external_directory, "Araport11_GTF_genes_transposons.20241001.gtf"),
+                                   format = "gtf")
+gene_length <- sum(width(reduce(exonsBy(gene_annotation, by = "gene"))))    # named by gene id
+stopifnot(all(rownames(counts_per_million) %in% names(gene_length)))         # all atlas genes are in the gtf
+
+raw_counts_matrix <- as.matrix(pseudobulk_counts)
+aligned_gene_length <- gene_length[rownames(raw_counts_matrix)]
+stopifnot(!anyNA(aligned_gene_length), all(aligned_gene_length > 0))
+
+reads_per_kilobase <- raw_counts_matrix / (aligned_gene_length / 1e3)        # each row divided by its gene length in kb
+transcripts_per_million <- t(t(reads_per_kilobase) / colSums(reads_per_kilobase)) * 1e6
+range(colSums(transcripts_per_million))                                       # every column is 1e6
+stopifnot(identical(colnames(transcripts_per_million), column_metadata$column_name))
+```
+
+## Filter columns and pool by cell type
+
+```{r 3_filter_and_pool}
+cpm_kept <- counts_per_million[, keep_column]
+tpm_kept <- transcripts_per_million[, keep_column]
+stopifnot(identical(colnames(tpm_kept), colnames(cpm_kept)),
+          identical(colnames(tpm_kept), column_metadata_kept$column_name))
+
+cpm_pooled <- pool_columns_by_group(cpm_kept, column_metadata_kept$celltype)   # genes x cell types
+tpm_pooled <- pool_columns_by_group(tpm_kept, column_metadata_kept$celltype)
+colnames(tpm_pooled)
+```
+
+## Tau (pooled by cell type)
+
+Tau is computed on log2(x + 1) of the pooled values, one value per gene across cell types.
+
+```{r 3_tau_pooled}
+tau_cpm_celltype <- apply(log2(cpm_pooled + 1), 1, calculate_tau)
+tau_tpm_celltype <- apply(log2(tpm_pooled + 1), 1, calculate_tau)
+head(tau_cpm_celltype); head(tau_tpm_celltype)
+```
+
+### QC: CPM-based vs TPM-based tau
+
+**Question.** Does the choice of normalization change tau? (Gene length cancels in tau only on the linear scale; on log2(x + 1) it does not cancel exactly.)
+
+**Result so far.** Spearman correlation between the two versions:
+
+```         
+0.9875739
+```
+
+Compare on genes expressed in at least one pooled cell type.
+
+```{r 3_qc_tau_cpm_vs_tpm, eval=run_qc}
+stopifnot(identical(rownames(cpm_pooled), rownames(tpm_pooled)))
+genes_expressed_in_pool <- rownames(cpm_pooled)[rowSums(cpm_pooled >= 1) >= 1]   # same genes for both versions
+cor(tau_cpm_celltype[genes_expressed_in_pool], tau_tpm_celltype[genes_expressed_in_pool],
+    method = "spearman", use = "complete.obs")
+plot(tau_cpm_celltype[genes_expressed_in_pool], tau_tpm_celltype[genes_expressed_in_pool],
+     pch = ".", xlab = "tau (CPM)", ylab = "tau (TPM)")
+```
+
+## Choose the normalization used downstream
+
+```{r 3_choose_normalization}
+tau_celltype            <- switch(normalization, tpm = tau_tpm_celltype, cpm = tau_cpm_celltype)
+normalized_counts       <- switch(normalization, tpm = tpm_kept,         cpm = cpm_kept)         # per organ|stage|celltype column
+normalized_pooled_counts <- switch(normalization, tpm = tpm_pooled,      cpm = cpm_pooled)       # per cell type
+stopifnot(identical(colnames(normalized_counts), column_metadata_kept$column_name))
+```
+
+# Part 4: Gene expression filters
+
+**Summary so far.** The expression filter decides which genes enter the heatmaps and marker scoring (and, if applied, tau). It is defined on normalized counts per organ\|stage\|celltype column, so a CPM or TPM cutoff corresponds to different raw counts in shallow vs deep columns. A filter requiring expression in 2 or more columns removes cell-type-specific genes (the very genes tau is meant to find), so the 1-column filter is the working default. See the threshold sensitivity QC below before finalizing.
+
+```{r 4_gene_expression_filters}
+log2_normalized <- log2(normalized_counts + 1)
+
+expressed_in_one_or_more_columns <- rowSums(normalized_counts >= 1)   >= 1
+expressed_in_two_or_more_columns <- rowSums(normalized_counts >= 1)   >= 2
+low_threshold_one_or_more        <- rowSums(normalized_counts >= 0.1) >= 1
+low_threshold_two_or_more        <- rowSums(normalized_counts >= 0.1) >= 2
+
+gene_expression_filter <- expressed_in_one_or_more_columns   # for tau we care about genes expressed in a single cell type
+
+c(one_or_more      = sum(expressed_in_one_or_more_columns),
+  two_or_more      = sum(expressed_in_two_or_more_columns),
+  low_one_or_more  = sum(low_threshold_one_or_more),
+  low_two_or_more  = sum(low_threshold_two_or_more),
+  total_genes      = nrow(normalized_counts))
+```
+
+# Part 5: QC checks on the pseudobulk atlas
+
+All chunks in Parts 5 and 6 are `eval=run_qc`.
+
+## 5A. Structure and depth
+
+### QC: how many nuclei are unannotated, and what does the 50-cell filter remove?
+
+**Question.** How much of each file carries no label, and which columns does the filter drop?
+
+**Result so far.** Flower is about 59% Unannotated (clusters 0, 1 and 2 are Unknown: about 7,000 of 11,888 nuclei), so most of flower carries no label at all.
+
+```{r 5_qc_unannotated_fraction_and_dropped_columns, eval=run_qc}
+unannotated_summary <- do.call(rbind, lapply(split(column_metadata, column_metadata$context), function(context_rows) {
+  data.frame(context = context_rows$context[1],
+             total_cells = sum(context_rows$n_cells),
+             unannotated_cells = sum(context_rows$n_cells[context_rows$celltype == "Unannotated"]),
+             fraction_unannotated = round(sum(context_rows$n_cells[context_rows$celltype == "Unannotated"]) /
+                                          sum(context_rows$n_cells), 3))
+}))
+unannotated_summary
+
+dropped_columns <- column_metadata[!keep_column, c("column_name", "n_cells")]
+dropped_columns$reason <- ifelse(column_metadata$celltype[!keep_column] == "Unannotated", "Unannotated", "fewer than 50 cells")
+dropped_columns
+
+hist(log10(column_metadata$n_cells), breaks = 30, xlab = "log10 nuclei per column", main = "")
+abline(v = log10(minimum_cells_per_column), lty = 2)
+```
+
+### QC: harmonized labels per context
+
+**Question.** After harmonization, which labels does each organ\|stage carry? Singletons and stray labels show up here.
+
+```{r 5_qc_labels_per_context, eval=run_qc}
+split(column_metadata$celltype, column_metadata$context)
+sort(table(column_metadata_kept$celltype))
+```
+
+### QC: is library size proportional to cell count?
+
+**Result so far.** Yes; no apparent outliers.
+
+```{r 5_qc_library_size_vs_cell_count, eval=run_qc}
+plot(log10(column_metadata_kept$n_cells), log10(column_metadata_kept$library_size),
+     xlab = "log10 nuclei", ylab = "log10 total counts")
+text(log10(column_metadata_kept$n_cells), log10(column_metadata_kept$library_size),
+     column_metadata_kept$celltype, cex = 0.5, pos = 3)
+```
+
+### QC: singleton columns
+
+**Question.** Are the two columns that cluster alone (flower Vascular, seed 0d Seed coat) simply tiny?
+
+```{r 5_qc_singleton_columns, eval=run_qc}
+column_metadata_kept[column_metadata_kept$column_name %in% c("flower|42d|Vascular", "seed|0d|Seed coat"),
+                     c("column_name", "n_cells", "library_size")]
+```
+
+## 5B. Batch (release) and composition
+
+### QC: does clustering follow organ, stage, cell type, or release?
+
+**Question.** Is release (230221 vs 250805) a batch effect? 230221 holds all rosette and silique columns; 250805 holds all flower and stem columns; both releases contribute seed and seedling columns.
+
+**Result so far.** Organ and stage dominate, cell type is secondary, and release does not override organ. Seed clusters separate by both release and stage (0 d vs 125 d), so release is redundant with stage there. Seedling clusters separate by neither release nor stage (3 d, 6 d, 12 d). Release is confounded with organ, stage and label granularity (250805 files have finer labels), so it cannot be separated cleanly.
+
+```{r 5_qc_column_correlation_heatmaps, eval=run_qc, fig.width=15, fig.height=10}
+column_correlations <- cor(log2_normalized[gene_expression_filter, ], method = "spearman")
+
+# Release per column, looked up from the file names (each organ|stage is exactly one file)
+file_release_table <- do.call(rbind, lapply(atlas_files, function(file_path) {
+  file_info <- parse_name(file_path)
+  data.frame(context = paste(file_info$organ, file_info$stage, sep = "|"), release = file_info$release)
+}))
+release_by_context <- setNames(file_release_table$release, file_release_table$context)
+column_release <- unname(release_by_context[column_metadata_kept$context])
+
+annotation_with_release <- data.frame(organ = column_metadata_kept$organ,
+                                      celltype = column_metadata_kept$celltype,
+                                      stage = column_metadata_kept$stage,
+                                      release = column_release,
+                                      row.names = colnames(column_correlations))
+dplyr::count(annotation_with_release, organ, stage, release)
+
+pheatmap(column_correlations, annotation_col = annotation_with_release, annotation_row = annotation_with_release,
+         show_rownames = TRUE, show_colnames = FALSE)
+
+annotation_with_context <- data.frame(context = column_metadata_kept$context,
+                                      celltype = column_metadata_kept$celltype,
+                                      row.names = colnames(column_correlations))
+pheatmap(column_correlations, annotation_col = annotation_with_context, annotation_row = annotation_with_context,
+         show_rownames = TRUE, show_colnames = FALSE)
+```
+
+### QC: is the seed 1.25 d block driven by storage proteins?
+
+**No classic storage proteins appear.** The cruciferins (CRU1 AT5G44120, CRU2 AT1G03880, CRU3 AT4G28520), 2S albumins (such as AT4G27140) and oleosins (such as AT4G25140) aren’t in the top 20. Storage mRNAs are most abundant in dry seed and decline during germination, which fits.
+
+| Gene | Likely identity | Role |
+|----|----|----|
+| AT5G03860 | MLS, malate synthase | glyoxylate cycle, lipid mobilization |
+| AT3G21720 | ICL, isocitrate lyase | glyoxylate cycle, lipid mobilization |
+| AT4G36880 | CP1, cysteine protease | germination |
+| AT1G75830 | PDF1.1, defensin |  |
+| AT5G05290 | EXPA2, expansin | seed germination |
+| AT2G26040 | PYL2, ABA receptor | ABA signaling |
+| AT2G40220 | ABI4, AP2 transcription factor | ABA signaling |
+| AT5G44310 | LEA family protein | late embryogenesis abundant |
+| AT3G15670 | putative LEA protein | late embryogenesis abundant |
+
+```{r 5_qc_seed_125d_storage_proteins, eval=run_qc}
+seed_125d_columns <- grep("^seed\\|125d", colnames(normalized_counts))
+difference_from_other_columns <- log2(rowMeans(normalized_counts[, seed_125d_columns]) + 1) -
+                                 log2(rowMeans(normalized_counts[, -seed_125d_columns]) + 1)
+head(sort(difference_from_other_columns, decreasing = TRUE), 20)   # are these seed storage proteins?
+```
+
+### QC: composition (do a few huge genes dominate any context?)
+
+**Result so far.** The seed 125 d block is not an artifact of a few huge genes squeezing everything else down; its top-10 gene fraction is the lowest of the contexts. TMM or dominant-gene removal is unnecessary.
+
+```{r 5_qc_composition_top_genes, eval=run_qc}
+raw_counts_kept <- as.matrix(pseudobulk_counts[, keep_column])
+
+top10_fraction <- apply(raw_counts_kept, 2, function(column_counts) {
+  sum(sort(column_counts, decreasing = TRUE)[1:10]) / sum(column_counts)
+})
+boxplot(top10_fraction ~ column_metadata_kept$context, las = 2, ylab = "fraction of counts in top 10 genes")
+
+# Which genes dominate the 125 d columns?
+seed_125d_raw_columns <- grepl("^seed\\|125d", colnames(raw_counts_kept))
+head(sort(rowSums(raw_counts_kept[, seed_125d_raw_columns]) / sum(raw_counts_kept[, seed_125d_raw_columns]),
+          decreasing = TRUE), 10)
+```
+
+## 5C. Gene filtering and tau diagnostics
+
+### QC: expression-threshold sensitivity of tau (suggested)
+
+**Question.** A fixed CPM/TPM cutoff means different raw counts in shallow vs deep columns, and tau is sensitive to near-zero genes (one stray count in one column looks perfectly specific). How much do the number of genes kept and tau itself depend on the cutoff?
+
+**What to look for.** Median tau and the share of tau \> 0.9 should stabilize as the threshold rises; a pile-up of tau near 1 at low maximum expression is noise. The knee of the plot is an empirical cutoff. Also compare the lowest TPM plotted in Fig 4B (check the authors' methods) so Fig 4B is not trimmed differently.
+
+**Result:**
+
+- **The funnel is the noise pattern I was concerned about.** Below about 1 TPM maximum pooled expression (log10 \< 0), almost every gene has tau ≥ 0.7, and tau climbs toward 1 as expression falls to 0.001 TPM. Those are essentially single stray counts in a deep column, not cell-type-specific genes.
+
+- **Where the knee falls.** The density shifts to tau \> 0.8 below roughly log10 0.5, which is 3 TPM. That suggests a minimum of about 1–3 TPM maximum pooled expression, but the histogram below needs to confirm it.
+
+```{r 5_qc_tau_threshold_sensitivity, eval=run_qc}
+threshold_values <- c(0, 0.1, 0.5, 1, 2)
+threshold_sensitivity <- do.call(rbind, lapply(threshold_values, function(threshold) {
+  genes_kept <- rowSums(normalized_pooled_counts > threshold) >= 1
+  data.frame(threshold = threshold,
+             n_genes_kept = sum(genes_kept),
+             median_tau = median(tau_celltype[genes_kept], na.rm = TRUE),
+             fraction_tau_above_0.9 = mean(tau_celltype[genes_kept] > 0.9, na.rm = TRUE))
+}))
+threshold_sensitivity
+
+maximum_pooled_expression <- apply(normalized_pooled_counts, 1, max)
+has_expression <- maximum_pooled_expression > 0
+smoothScatter(log10(maximum_pooled_expression[has_expression]), tau_celltype[has_expression],
+              xlab = "log10 maximum pooled expression", ylab = "tau")
+```
+
+### QC: tau distribution and housekeeping genes (suggested)
+
+**Question.** Is tau sensible? Widely used reference genes should have low tau. (Gene ids below are the common Arabidopsis reference genes; verify them against TAIR before relying on this.)
+
+**Result:**
+
+- **The histogram is bimodal**, with a broad-expression mode near 0.2–0.25 and a specific mode at 1.0. That shape is typical for tau. Part of the 0.95–1.0 spike is the noise genes above, so some of that mode will shrink once low-expression genes are removed.
+
+- **The real specific genes.** The upper-right tail (log10 2–3, tau around 0.8–0.9) is probably highly expressed genes specific to one context, which is the biology you want.
+
+```{r 5_qc_tau_distribution_and_reference_genes, eval=run_qc}
+hist(tau_celltype, breaks = 50, xlab = "tau (pooled by cell type)", main = "")
+c(fraction_na = mean(is.na(tau_celltype)), fraction_above_0.9 = mean(tau_celltype > 0.9, na.rm = TRUE))
+
+reference_genes <- c(ACT2 = "AT3G18780", UBQ10 = "AT4G05320", EF1A = "AT5G60390",
+                     PP2AA3 = "AT1G13320", TIP41 = "AT4G34270")
+reference_genes <- reference_genes[reference_genes %in% names(tau_celltype)]
+round(tau_celltype[reference_genes], 2)    # expected: low
+```
+
+### QC: how many contexts does each cell type span? (suggested)
+
+**Question.** Pooled tau mixes organ/stage breadth with cell-type specificity because cell types span different numbers of contexts (for example Trichome appears only in stem; Epidermis in nearly every context). This table is the basis for the `n_contexts` covariate in Part 7.
+
+**Result:**
+
+- **14 of 23 labels appear in exactly one context.** Only Epidermis (10), Stele (7), Guard (7), Mesophyll (5) and Meristematic (5) span several.
+
+- **For single-context types, “cell type” really means “organ, stage and cell type”.** A gene specific to flower Tapetum is also specific to flower. Four of the grant’s five highlighted types, Trichome, Xylem, Cambium and Trichoblast, are all single-context. So the tau is a mixture of cell-type and organ/stage specificity, which is the confound I flagged earlier.
+
+- **Pooling dilutes broad types.** `pool_columns_by_group` averages columns equally. A gene expressed only in one organ’s epidermis is averaged against nine other Epidermis columns, so its Epidermis value falls, while a gene in a single-context type keeps its full expression. This biases tau toward the single-context types.
+
+```{r 5_qc_contexts_per_celltype, eval=run_qc}
+contexts_per_celltype <- rowSums(table(column_metadata_kept$celltype, column_metadata_kept$context) > 0)
+sort(contexts_per_celltype)
+```
+
+### QC: sensitivity of tau to dropping suspect contexts (suggested)
+
+**Question.** Tau is computed with cell types from contexts whose labels failed the marker checks (Part 6). How much does it change without them? Cell types that exist only in those contexts (for example Trichome, Cambium, Tapetum) drop out, so compare only on genes expressed in the remaining columns.
+
+**Result:**
+
+- **Fairly robust, but a weak test.** Across about 20,000 genes, rank correlation is dominated by the broad-versus-narrow ordering, which both versions share. It tells you little about the high-tau genes you care about.
+
+- **Some change is mechanical.** Genes whose top column was one of the dropped types (Tapetum, Trichome and so on) have to change.
+
+- **A sharper test.** Check whether the top cell type for each gene survives, among genes whose top type was retained:
+
+```{r 5_qc_tau_without_suspect_contexts, eval=run_qc}
+suspect_contexts <- c("flower|42d", "stem|37d", "seedling|3d")
+columns_without_suspects <- !column_metadata_kept$context %in% suspect_contexts
+
+pooled_without_suspects <- pool_columns_by_group(normalized_counts[, columns_without_suspects],
+                                                 column_metadata_kept$celltype[columns_without_suspects])
+tau_without_suspects <- apply(log2(pooled_without_suspects + 1), 1, calculate_tau)
+
+genes_to_compare <- rowSums(pooled_without_suspects >= 1) >= 1
+cor(tau_celltype[genes_to_compare], tau_without_suspects[genes_to_compare], method = "spearman", use = "complete.obs")
+```
+
+```{r 5_qc_tau_top_cell_types_retained, eval=run_qc}
+top_celltype_full    <- colnames(normalized_pooled_counts)[max.col(normalized_pooled_counts, ties.method = "first")]
+top_celltype_reduced <- colnames(pooled_without_suspects)[max.col(pooled_without_suspects, ties.method = "first")]
+top_type_retained    <- top_celltype_full %in% colnames(pooled_without_suspects)
+
+high_tau_genes <- genes_to_compare & top_type_retained & !is.na(tau_celltype) & tau_celltype > 0.8
+c(n_genes = sum(high_tau_genes),
+  top_type_unchanged = mean(top_celltype_full[high_tau_genes] == top_celltype_reduced[high_tau_genes]))
+```
+
+# Part 6: Label validation with known markers
+
+**Summary so far.** The authors' Supplementary Table 1 lists known literature markers per cell type (not derived from this dataset). Two lines of evidence say the atlas labels agree only partially with those markers:
+
+1.  Cell-type pseudobulk heatmaps of a few known genes did not match expectations (SUC2 in trichome, FAMA in tapetum). Several of those genes are not in Table S1, and organ-level aggregation can explain part of this.
+2.  Within each organ\|stage, the column carrying a label does not always score highest on that label's marker set.
+
+Raw-object checks show labels are assigned per cluster (each `seurat_clusters` value carries exactly one `CellType`), so a mismatch means the cluster-to-name mapping inside the deposited object disagrees with the markers; this cannot be created or fixed by the pseudobulk code.
+
+**Results recorded so far**
+
+- Overall permutation test (labels shuffled within each context): mean normalized rank of the own marker set 0.445 vs 0.587 under the null (p \< 1e-4). Labels are not random, but the observed value is far from perfect.
+- Per-context results:
+
+| Context      | Columns | Observed | Null mean | p     |
+|--------------|---------|----------|-----------|-------|
+| seedling 6d  | 5       | 0.280    | 0.599     | 0.010 |
+| silique 47d  | 7       | 0.286    | 0.570     | 0.010 |
+| rosette 21d  | 4       | 0.313    | 0.625     | 0.032 |
+| rosette 30d  | 5       | 0.360    | 0.603     | 0.045 |
+| seed 125d    | 9       | 0.378    | 0.556     | 0.086 |
+| seed 0d      | 5       | 0.450    | 0.597     | 0.116 |
+| seedling 12d | 4       | 0.438    | 0.628     | 0.118 |
+| flower 42d   | 7       | 0.543    | 0.571     | 0.411 |
+| stem 37d     | 7       | 0.633    | 0.573     | 0.856 |
+| seedling 3d  | 6       | 0.700    | 0.582     | 0.895 |
+
+Seven of ten contexts look better than shuffled labels; stem and seedling 3d look worse than random; flower is at chance. No single context survives multiple-testing correction, and contexts with 4-7 columns have little power. - Flower: cluster 8 (labeled Pollen, 410 nuclei) carries the tapetum signal (8 tapetum genes detected in 21% of nuclei); the Tapetum-labeled clusters 5 and 11 are at background (1.9% and 1.4%). The Pollen set peaks in the Tapetum column and the Tapetum set in the Pollen column. Consistent with exchanged names, inferred from 8 genes plus a 4-gene Pollen set, and not yet confirmed. - Other reciprocal or shifted patterns from the marker scores: seed 125 d Phloem and Vascular exchange; seedling 3d Trichoblast set peaks in the Phloem column and the Phloem set in the Vascular column; stem Xylem set peaks in Phloem, Phloem in Trichome, Trichome in Xylem (a three-way rotation). - Cluster-level audit (133 mismatching clusters listed, but the table was pre-filtered to mismatches, so rates could not be computed). Most listed mismatches are within-family and expected (Stele to Xylem or Phloem, Epidermis to Trichoblast or Trichome, Guard to Epidermis). The strongest cross-family rows include seed 125d cluster 10 (Mesophyll, 2904 nuclei) scoring Trichoblast (z = 2.64), seedling 3d cluster 5 (Phloem) scoring Trichoblast (1.52), and stem cluster 9 (Trichome) scoring Phloem (1.35). - Four of the five cell types highlighted in the grant (Trichome, Xylem, Cambium, Trichoblast) come from stem 37d and seedling 3d, the contexts with the weakest support.
+
+## Prepare marker sets and scores (support step for the checks below)
+
+Table S1 genes are mapped to the harmonized atlas labels. Genes assigned to more than one label are dropped (the root sheet reuses genes across stages), and within-context z-scores remove the organ background.
+
+```{r 6_prepare_marker_sets_and_scores, eval=run_qc}
+marker_csv_path <- file.path(external_directory, "marker_sets_atlas_labels.csv")   # columns: gene, atlas_label, ...
+marker_table <- read.csv(marker_csv_path, stringsAsFactors = FALSE)
+marker_table <- marker_table[grepl("^AT[1-5CM]G[0-9]{5}$", marker_table$gene), ]   # drops 2 malformed ids in the table
+
+# Align Table S1 label names with the harmonized atlas labels
+marker_table <- marker_table |> dplyr::mutate(
+  atlas_label = dplyr::case_when(
+    atlas_label == "Young_silique"     ~ "Young silique",
+    atlas_label == "Mature_silique"    ~ "Mature silique",
+    atlas_label == "Phloem parenchyma" ~ "Phloem",
+    #atlas_label == "Dividing"          ~ "Meristematic",
+    atlas_label == "Root stele"        ~ "Stele",
+    #atlas_label == "Embryo radicle"    ~ "Meristematic",
+    TRUE ~ atlas_label
+  )
+)
+
+# Keep only genes assigned to exactly one atlas label.
+# NOTE: after the merges above, a gene listed twice under the same merged label is counted as two rows and is dropped
+# too; see the duplicate-gene QC below before changing this.
+labels_per_gene <- table(marker_table$gene)
+marker_table <- marker_table[marker_table$gene %in% names(labels_per_gene)[labels_per_gene == 1], ]
+marker_sets <- split(marker_table$gene, marker_table$atlas_label)   # known genes per cell type
+
+# z-score each gene across the columns of ITS OWN organ|stage, so organ background is removed
+log2_expressed <- log2_normalized[gene_expression_filter, ]
+zscores_within_context <- log2_expressed
+for (column_indices in split(seq_len(ncol(log2_expressed)), column_metadata_kept$context)) {
+  context_matrix <- log2_expressed[, column_indices, drop = FALSE]
+  gene_sd <- apply(context_matrix, 1, sd)
+  gene_sd[gene_sd == 0] <- NA
+  zscores_within_context[, column_indices] <- (context_matrix - rowMeans(context_matrix)) / gene_sd
+}
+
+# Score = mean within-context z over the set's detected genes (needs >= 3 genes). Rows = columns, cols = sets.
+marker_genes_detected <- sapply(marker_sets, function(genes) length(intersect(genes, rownames(zscores_within_context))))
+marker_scores <- sapply(marker_sets, function(genes) {
+  genes <- intersect(genes, rownames(zscores_within_context))
+  if (length(genes) < 3) return(rep(NA_real_, ncol(zscores_within_context)))
+  colMeans(zscores_within_context[genes, , drop = FALSE], na.rm = TRUE)
+})
+rownames(marker_scores) <- colnames(zscores_within_context)
+marker_scores_by_set <- t(marker_scores)   # sets x columns
+stopifnot(identical(colnames(marker_scores_by_set), colnames(zscores_within_context)))
+
+marker_genes_detected
+```
+
+For the permutation tests the context and label vectors are the metadata of the kept columns:
+
+```{r 6_context_and_label_vectors, eval=run_qc}
+column_context <- column_metadata_kept$context
+column_label   <- column_metadata_kept$celltype
+
+table(unique(column_label) %in% rownames(marker_scores_by_set))
+setdiff(unique(column_label), rownames(marker_scores_by_set))   # labels with no scoreable set
+# 18 of 23 labels have a scoreable set; Developing ovule, Dividing, Embryo radicle, Embryo/abaxial leaf primordia and
+# Silique seed have none and are silently excluded from the tests below.
+```
+
+### QC: known-marker heatmaps (literature genes)
+
+**Question.** Do a few well-known marker genes peak in the expected cell types?
+
+**Result so far.** Does not align with expectations: SUC2 should be phloem-only but appears in trichome; FAMA is in guard cells as expected but also in tapetum. Some of this could be organ-level aggregation. MIOX1 restricted to silique aligns well with the paper. Note that several of these genes (XCP2, UMAMIT11, LHB1B1) are not in Supplementary Table 1, and SUC2/FAMA/IRX3/EXPA7 are listed under different or organ-specific cell types there.
+
+```{r 6_qc_known_marker_heatmap, eval=run_qc}
+known_markers <- c(MIOX1 = "AT1G14520",     # silique
+                   SUC2 = "AT1G22710",      # phloem companion
+                   FAMA = "AT3G24140",      # guard cell
+                   XCP2 = "AT1G20850",      # xylem
+                   IRX3 = "AT5G17420",      # xylem
+                   UMAMIT11 = "AT2G40900",  # procambium
+                   LHB1B1 = "AT2G34430",    # mesophyll
+                   GL1 = "AT3G27920",       # trichome; appears only in the union atlas, very low count
+                   EXPA7 = "AT1G12560")     # root hair; appears only in the union atlas, very low count
+known_markers <- known_markers[known_markers %in% rownames(normalized_pooled_counts)]
+
+pheatmap(log2(normalized_pooled_counts[known_markers, ] + 1), labels_row = names(known_markers), cluster_rows = FALSE)
+```
+
+### QC: genes named in the paper
+
+```{r 6_qc_paper_genes_heatmap, eval=run_qc}
+paper_genes <- c(MIOX1 = "AT1G14520",   # silique: "high expression ... restricted to the silique dataset and enriched within individual subclusters"
+                 MIOX2 = "AT2G19800",
+                 MIOX4 = "AT4G26260",
+                 MIOX5 = "AT5G56640",   # MIOX2/4/5 "all enriched for distinct and separate cell types within siliques"
+                 SUC2 = "AT1G22710",    # phloem
+                 FAMA = "AT3G24140")    # guard cell
+paper_genes <- paper_genes[paper_genes %in% rownames(normalized_pooled_counts)]
+
+pheatmap(log2(normalized_pooled_counts[paper_genes, ] + 1), labels_row = names(paper_genes), cluster_rows = FALSE)
+```
+
+### QC: genes dropped from marker sets by label merging
+
+**Question.** How many Table S1 genes were dropped only because two rows merged into one label (for example Dividing and Embryo radicle into Meristematic, or Phloem parenchyma into Phloem)? If it is more than a handful, deduplicate with `dplyr::distinct(gene, atlas_label)` before the "exactly one label" step and rerun the tests below.
+
+```{r 6_qc_marker_genes_dropped_by_merging, eval=run_qc}
+raw_marker_table <- read.csv(marker_csv_path, stringsAsFactors = FALSE)
+raw_marker_table <- raw_marker_table[grepl("^AT[1-5CM]G[0-9]{5}$", raw_marker_table$gene), ]
+merged_labels <- dplyr::case_when(
+  raw_marker_table$atlas_label == "Young_silique"     ~ "Young silique",
+  raw_marker_table$atlas_label == "Mature_silique"    ~ "Mature silique",
+  raw_marker_table$atlas_label == "Phloem parenchyma" ~ "Phloem",
+  #raw_marker_table$atlas_label == "Dividing"          ~ "Meristematic",
+  raw_marker_table$atlas_label == "Root stele"        ~ "Stele",
+  #raw_marker_table$atlas_label == "Embryo radicle"    ~ "Meristematic",
+  TRUE ~ raw_marker_table$atlas_label)
+merged_table <- data.frame(gene = raw_marker_table$gene, label = merged_labels)
+
+genes_with_duplicate_rows  <- names(which(table(merged_table$gene) > 1))
+genes_with_distinct_labels <- names(which(tapply(merged_table$label, merged_table$gene, function(x) length(unique(x))) > 1))
+c(dropped_by_current_rule = length(genes_with_duplicate_rows),
+  truly_multi_label       = length(genes_with_distinct_labels),
+  dropped_only_by_merging = length(setdiff(genes_with_duplicate_rows, genes_with_distinct_labels)))
+```
+
+## 6A. Do the marker sets rank the labeled column first, within each context?
+
+### QC: rank of the own marker set per context
+
+**Question.** Within each organ\|stage, does the column carrying a label score highest on that label's marker set? Rank 1 means yes. Compare the hit rate with the chance baseline (the sum of 1 / n_columns over rows), not with zero.
+
+**Result so far.** About 11 of 43 (set, context) rows are rank 1 against about 7.6 expected by chance; about 25 of 43 are within the top 2, roughly 30-40% expected by chance.
+
+```{r 6_qc_rank_of_own_marker_set, eval=run_qc}
+build_rank_table <- function(marker_scores, marker_genes_detected, column_metadata_kept, minimum_columns = 3) {
+  do.call(rbind, lapply(names(marker_genes_detected), function(set_name) {
+    if (marker_genes_detected[[set_name]] < 3) return(NULL)
+    do.call(rbind, lapply(split(seq_len(nrow(marker_scores)), column_metadata_kept$context), function(row_indices) {
+      if (length(row_indices) < minimum_columns || !set_name %in% column_metadata_kept$celltype[row_indices]) return(NULL)
+      scores_by_celltype <- setNames(marker_scores[row_indices, set_name], column_metadata_kept$celltype[row_indices])
+      data.frame(set = set_name,
+                 context = column_metadata_kept$context[row_indices[1]],
+                 n_genes = marker_genes_detected[[set_name]],
+                 rank_of_own = rank(-scores_by_celltype, ties.method = "min")[[set_name]],
+                 n_columns = length(row_indices),
+                 winner = names(which.max(scores_by_celltype)),   # column that scores highest on this set
+                 own_z = round(scores_by_celltype[[set_name]], 2),
+                 winner_z = round(max(scores_by_celltype), 2))
+    }))
+  }))
+}
+
+rank_table <- build_rank_table(marker_scores, marker_genes_detected, column_metadata_kept)
+rank_table                                            # rank 1 = own column is the top scorer
+
+c(hit_rate = mean(rank_table$rank_of_own == 1),
+  chance_hit_rate = mean(1 / rank_table$n_columns),
+  top_two_rate = mean(rank_table$rank_of_own <= 2))
+tapply(rank_table$rank_of_own == 1, rank_table$set, mean)   # by set
+
+subset(rank_table, rank_of_own > 1)                   # where the labeled column is not the winner
+```
+
+### QC: marker-set score heatmap
+
+**Question.** What do the scores look like: sets (rows) by atlas columns grouped by context? A good labeling shows each set lighting up in the column carrying its name.
+
+**Result so far.** No strong diagonal anywhere; most cells are pale (\|z\| \< 0.5). The strongest signals are off-diagonal: flower Pollen and Tapetum, seed 125d Phloem/Vascular/Xylem, and stem columns.
+
+```{r 6_qc_marker_score_heatmap, eval=run_qc, fig.width=15, fig.height=8}
+column_order <- order(column_metadata_kept$context, column_metadata_kept$celltype)
+heatmap_annotation <- data.frame(context = column_metadata_kept$context,
+                                 celltype = column_metadata_kept$celltype,
+                                 row.names = colnames(zscores_within_context))
+pheatmap(marker_scores_by_set[, column_order], annotation_col = heatmap_annotation[column_order, ],
+         cluster_rows = FALSE, cluster_cols = FALSE, show_colnames = FALSE,
+         gaps_col = cumsum(table(column_metadata_kept$context[column_order])))
+```
+
+### QC: permutation test (are labels better than random?)
+
+**Question.** Shuffle labels within each context and compare the mean normalized rank of the own set (lower is better) with the observed value. The null mean is above 0.5 because rank / n averages (n + 1) / (2n) for a random column.
+
+**Result so far.** Observed 0.445 vs null 0.587, p \< 1e-4: labels are not random, but 0.445 is far from the near-1/n expected for perfect labels. Within-family confusion, small sets and leaf/root-derived markers all raise the rank even when labels are right, so this is not an error rate. The test pools all contexts, so a few good contexts can carry it.
+
+```{r 6_qc_permutation_test_pooled, eval=run_qc}
+mean_normalized_rank_of_own_set <- function(score_matrix_by_set, context_vector, label_vector, permute_labels = FALSE) {
+  normalized_ranks <- numeric(0)
+  for (context_name in unique(context_vector)) {
+    column_indices <- which(context_vector == context_name)
+    labels_in_context <- if (permute_labels) sample(label_vector[column_indices]) else label_vector[column_indices]
+    for (j in seq_along(column_indices)) {
+      set_name <- labels_in_context[j]
+      if (!set_name %in% rownames(score_matrix_by_set)) next
+      set_scores <- score_matrix_by_set[set_name, column_indices]
+      if (is.na(set_scores[j])) next
+      normalized_ranks <- c(normalized_ranks,
+                            rank(-set_scores, ties.method = "min", na.last = "keep")[j] / sum(!is.na(set_scores)))
+    }
+  }
+  stopifnot(length(normalized_ranks) > 0)
+  mean(normalized_ranks)
+}
+
+observed_rank <- mean_normalized_rank_of_own_set(marker_scores_by_set, column_context, column_label)
+null_ranks <- replicate(10000, mean_normalized_rank_of_own_set(marker_scores_by_set, column_context, column_label,
+                                                               permute_labels = TRUE))
+c(observed = observed_rank, null_mean = mean(null_ranks),
+  p_value = (1 + sum(null_ranks <= observed_rank)) / (1 + length(null_ranks)))
+```
+
+### QC: permutation test per context
+
+**Result so far.** See the table at the top of Part 6. Per-context p-values are coarse (4 columns allow only 24 label permutations) and none survive correction for 10 tests, so treat them as descriptive.
+
+```{r 6_qc_permutation_test_per_context, eval=run_qc}
+per_context_results <- do.call(rbind, lapply(unique(column_context), function(context_name) {
+  column_indices <- which(column_context == context_name)
+  observed <- tryCatch(mean_normalized_rank_of_own_set(marker_scores_by_set[, column_indices, drop = FALSE],
+                                                       column_context[column_indices], column_label[column_indices]),
+                       error = function(e) NA)
+  null_values <- replicate(2000, tryCatch(
+    mean_normalized_rank_of_own_set(marker_scores_by_set[, column_indices, drop = FALSE],
+                                    column_context[column_indices], column_label[column_indices], permute_labels = TRUE),
+    error = function(e) NA))
+  data.frame(context = context_name, n_columns = length(column_indices), observed = observed,
+             null_mean = mean(null_values, na.rm = TRUE),
+             p_value = (1 + sum(null_values <= observed, na.rm = TRUE)) / (1 + sum(!is.na(null_values))))
+}))
+per_context_results[order(per_context_results$p_value), ]
+p.adjust(per_context_results$p_value, method = "BH")   # multiple-testing adjusted
+```
+
+### QC: pooled test excluding the suspect contexts (suggested)
+
+**Question.** If the problem is confined to flower, stem and seedling 3d, the remaining contexts should show a similar or stronger effect than the pooled 0.445. Rerun with seed 125d added to the exclusion list as a sensitivity check.
+
+```{r 6_qc_permutation_test_without_suspect_contexts, eval=run_qc}
+suspect_contexts <- c("flower|42d", "stem|37d", "seedling|3d")   # add "seed|125d" for a sensitivity check
+columns_in_trusted_contexts <- !column_context %in% suspect_contexts
+
+observed_rank_trusted <- mean_normalized_rank_of_own_set(marker_scores_by_set[, columns_in_trusted_contexts],
+                                                         column_context[columns_in_trusted_contexts],
+                                                         column_label[columns_in_trusted_contexts])
+null_ranks_trusted <- replicate(10000, mean_normalized_rank_of_own_set(
+  marker_scores_by_set[, columns_in_trusted_contexts], column_context[columns_in_trusted_contexts],
+  column_label[columns_in_trusted_contexts], permute_labels = TRUE))
+c(observed = observed_rank_trusted, null_mean = mean(null_ranks_trusted),
+  p_value = (1 + sum(null_ranks_trusted <= observed_rank_trusted)) / (1 + length(null_ranks_trusted)))
+```
+
+### QC: best-fitting label assignment per context (suggested; hypothesis generator)
+
+**Question.** Which one-to-one assignment of labels to columns best fits the marker sets within each context? Columns whose best-fit label differs from their own are the candidates for swaps or rotations. The optimal assignment always fits at least as well as the current one, so judge the size of the gain and confirm any candidate with independent evidence (differential expression, the authors' Supplementary Table 2 and portal) before relabeling.
+
+```{r 6_qc_best_label_assignment, eval=FALSE}
+# install.packages("clue")
+best_label_assignment <- function(context_name) {
+  column_indices <- which(column_context == context_name)
+  labels_with_sets <- column_label[column_indices] %in% rownames(marker_scores_by_set)
+  column_indices <- column_indices[labels_with_sets]
+  labels_in_context <- column_label[column_indices]
+
+  score_matrix <- t(marker_scores_by_set[labels_in_context, column_indices, drop = FALSE])   # rows = columns, cols = candidate labels
+  score_matrix[is.na(score_matrix)] <- min(score_matrix, na.rm = TRUE)
+  assignment <- as.integer(clue::solve_LSAP(score_matrix, maximum = TRUE))
+
+  data.frame(context = context_name,
+             column_label = labels_in_context,
+             best_fit_label = labels_in_context[assignment],
+             own_z = score_matrix[cbind(seq_along(labels_in_context), seq_along(labels_in_context))],
+             best_fit_z = score_matrix[cbind(seq_along(labels_in_context), assignment)])
+}
+best_assignments <- do.call(rbind, lapply(unique(column_context), best_label_assignment))
+subset(best_assignments, column_label != best_fit_label)
+```
+
+### QC: do proposed label swaps improve the own-set rank?
+
+**Question.** For the swaps suggested by the marker scores, how do the ranks change under the swapped labels? This is circular on its own (the swaps were read off the same scores), so it only measures consistency; the evidence comes from the independent checks below (raw-object detection, differential expression, authors' tables).
+
+```{r 6_qc_label_swap_hypotheses, eval=run_qc}
+rank_of_own_set <- function(score_matrix_by_set, column_indices, labels) {
+  sapply(seq_along(column_indices), function(j) {
+    set_name <- labels[j]
+    if (!set_name %in% rownames(score_matrix_by_set)) return(NA_integer_)
+    set_scores <- score_matrix_by_set[set_name, column_indices]
+    if (is.na(set_scores[j])) return(NA_integer_)
+    as.integer(rank(-set_scores, ties.method = "min", na.last = "keep")[j])
+  })
+}
+
+compare_label_swap <- function(context_name, relabel) {
+  # relabel: named vector, original label -> new label. Must be a permutation of existing labels.
+  stopifnot(setequal(names(relabel), unname(relabel)))
+  column_indices <- which(column_context == context_name)
+  original_labels <- column_label[column_indices]
+  swapped_labels <- original_labels
+  is_relabeled <- original_labels %in% names(relabel)
+  swapped_labels[is_relabeled] <- unname(relabel[original_labels[is_relabeled]])
+
+  data.frame(context = context_name,
+             column_label = original_labels,
+             new_label = swapped_labels,
+             rank_original = rank_of_own_set(marker_scores_by_set, column_indices, original_labels),
+             rank_swapped  = rank_of_own_set(marker_scores_by_set, column_indices, swapped_labels),
+             n_columns = length(column_indices))
+}
+
+compare_label_swap("flower|42d",  c(Pollen = "Tapetum", Tapetum = "Pollen"))
+compare_label_swap("seed|125d",   c(Phloem = "Vascular", Vascular = "Phloem"))
+compare_label_swap("stem|37d",    c(Phloem = "Xylem", Trichome = "Phloem", Xylem = "Trichome"))   # three-way rotation
+```
+
+## 6B. Raw-object checks of the deposited labels
+
+### QC: flower cluster-to-label mapping and tapetum gene detection
+
+**Question.** Does each cluster carry exactly one label, and which clusters carry the tapetum signal?
+
+**Result so far.** Each cluster carries exactly one label. Cluster 8 (Pollen, 410 nuclei) carries the tapetum signal (21% detection of 8 tapetum genes; next highest is cluster 7 at 7.6%). Tapetum-labeled clusters 5 (686 nuclei) and 11 (52 nuclei) sit at 1.9% and 1.4%, as low as Vascular (1.2%) or Epidermis (2.9%). Confirm by differential expression and against the authors' Supplementary Table 2 before relabeling.
+
+```{r 6_qc_flower_cluster_label_table, eval=run_qc}
+tapetum_marker_genes <- c("AT1G01280", "AT1G02050", "AT1G62940", "AT1G69500",
+                          "AT2G16910", "AT3G11980", "AT4G34850", "AT4G35420")
+
+loaded_flower <- read_seurat_counts(file.path(atlas_input_directory, "GSE226097_flower_250805.rds"))
+flower_clusters <- loaded_flower$seurat_object$seurat_clusters
+table(flower_clusters, loaded_flower$seurat_object$CellType)      # does each cluster carry exactly one label?
+
+tapetum_genes_present <- intersect(tapetum_marker_genes, rownames(loaded_flower$counts))
+tapetum_detection_by_cluster <- sapply(split(seq_len(ncol(loaded_flower$counts)), flower_clusters), function(cell_indices) {
+  mean(Matrix::rowMeans(loaded_flower$counts[tapetum_genes_present, cell_indices, drop = FALSE] > 0))
+})
+label_by_cluster <- tapply(as.character(loaded_flower$seurat_object$CellType), flower_clusters,
+                           function(x) names(which.max(table(x))))
+flower_cluster_summary <- data.frame(cluster = names(tapetum_detection_by_cluster),
+                                     label = label_by_cluster[names(tapetum_detection_by_cluster)],
+                                     tapetum_detection = round(tapetum_detection_by_cluster, 3),
+                                     n_cells = as.integer(table(flower_clusters)[names(tapetum_detection_by_cluster)]))
+flower_cluster_summary[order(as.numeric(flower_cluster_summary$cluster)), ]
+rm(loaded_flower); gc()
+
+# Within-context z of the tapetum genes in the flower atlas columns
+tapetum_genes_in_atlas <- intersect(marker_sets[["Tapetum"]], rownames(zscores_within_context))
+round(zscores_within_context[tapetum_genes_in_atlas, column_context == "flower|42d"], 1)
+```
+
+### QC: marker-set detection by label in a raw object
+
+**Question.** For a given file, in which labels are each marker set's genes detected most often? (Detection rate is the average fraction of nuclei with at least one count, over the set's genes.)
+
+**Result so far.** Stem and seedling 3d show the same kind of mismatch as flower; stem sets Phloem, Xylem, Cambium and Guard were checked.
+
+```{r 6_qc_marker_detection_by_label_raw_object, eval=run_qc}
+detection_rate_by_label <- function(file_path, set_names, marker_sets) {
+  loaded <- read_seurat_counts(file_path)
+  stopifnot(identical(rownames(loaded$seurat_object@meta.data), colnames(loaded$counts)))
+  raw_labels <- trimws(as.character(loaded$seurat_object@meta.data[[LABEL_COLUMN]]))
+  detection <- lapply(setNames(set_names, set_names), function(set_name) {
+    genes <- intersect(marker_sets[[set_name]], rownames(loaded$counts))
+    rates <- sapply(split(seq_along(raw_labels), raw_labels), function(cell_indices) {
+      mean(Matrix::rowMeans(loaded$counts[genes, cell_indices, drop = FALSE] > 0))
+    })
+    sort(round(rates, 3), decreasing = TRUE)
+  })
+  rm(loaded); gc()
+  detection
+}
+detection_rate_by_label(file.path(atlas_input_directory, "GSE226097_stem_250805.rds"),
+                        c("Phloem", "Xylem", "Cambium", "Guard"), marker_sets)
+
+# Top three scoring sets for suspect atlas columns
+suspect_columns <- c("stem|37d|Trichome", "stem|37d|Phloem", "stem|37d|Xylem", "stem|37d|Cambium",
+                     "seedling|3d|Trichoblast", "seedling|3d|Phloem", "flower|42d|Tapetum", "flower|42d|Pollen")
+lapply(setNames(suspect_columns, suspect_columns), function(column_name) {
+  round(sort(marker_scores[column_name, ], decreasing = TRUE)[1:3], 2)
+})
+```
+
+### QC: cluster-level audit of every cluster in every file
+
+**Question.** For each cluster, does the best-scoring marker set agree with the deposited label? The audit z-scores pseudobulk of each cluster across clusters within a file and scores every marker set (sets need at least 10 detected genes).
+
+**Why rerun.** The earlier audit table was filtered to mismatches only, so concordance rates could not be computed. This version keeps every cluster, adds a tissue family, and reports agreement rates. Clusters with `own_z = NA` have no testable set and say nothing about label correctness. Several sets come from leaf or root tissue, so a different set winning in the wrong organ is expected.
+
+```{r 6_qc_cluster_audit_all_clusters, eval=run_qc}
+audit_clusters <- function(file_path, marker_sets, label_map, minimum_genes = 10) {
+  loaded <- read_seurat_counts(file_path)
+  seurat_object <- loaded$seurat_object
+  cluster_ids <- as.character(seurat_object$seurat_clusters)
+  labels <- trimws(as.character(seurat_object$CellType))
+  is_mapped <- labels %in% names(label_map)
+  labels[is_mapped] <- unname(label_map[labels[is_mapped]])
+
+  cluster_factor <- factor(cluster_ids)
+  indicator <- Matrix::sparseMatrix(i = seq_along(cluster_factor), j = as.integer(cluster_factor), x = 1,
+                                    dims = c(length(cluster_factor), nlevels(cluster_factor)),
+                                    dimnames = list(NULL, levels(cluster_factor)))
+  cluster_counts <- as.matrix(loaded$counts %*% indicator)
+  cluster_log2 <- log2(t(t(cluster_counts) / colSums(cluster_counts)) * 1e6 + 1)
+  cluster_log2 <- cluster_log2[apply(cluster_log2, 1, sd) > 0, , drop = FALSE]
+  cluster_z <- (cluster_log2 - rowMeans(cluster_log2)) / apply(cluster_log2, 1, sd)   # z across clusters
+
+  usable_sets <- marker_sets[sapply(marker_sets, function(genes) length(intersect(genes, rownames(cluster_z)))) >= minimum_genes]
+  cluster_scores <- sapply(usable_sets, function(genes) colMeans(cluster_z[intersect(genes, rownames(cluster_z)), , drop = FALSE]))
+  majority_label <- as.character(tapply(labels, cluster_ids, function(x) names(which.max(table(x))))[rownames(cluster_scores)])
+
+  rm(loaded, seurat_object); gc()
+  data.frame(file = basename(file_path),
+             cluster = rownames(cluster_scores),
+             label = majority_label,
+             n_cells = as.integer(table(cluster_ids)[rownames(cluster_scores)]),
+             best_set = colnames(cluster_scores)[max.col(cluster_scores, ties.method = "first")],
+             best_z = round(apply(cluster_scores, 1, max), 2),
+             own_z = round(cluster_scores[cbind(seq_len(nrow(cluster_scores)), match(majority_label, colnames(cluster_scores)))], 2),
+             stringsAsFactors = FALSE, row.names = NULL)
+}
+
+audit_all <- do.call(rbind, lapply(atlas_files, audit_clusters, marker_sets = marker_sets, label_map = label_map))
+
+# Tissue family, so within-family confusions can be separated from cross-family discordance
+tissue_family <- c(Epidermis = "epidermal", Guard = "epidermal", Trichome = "epidermal", Trichoblast = "epidermal",
+                   Xylem = "vascular", Phloem = "vascular", Cambium = "vascular", Stele = "vascular", Vascular = "vascular",
+                   Mesophyll = "ground",
+                   Meristematic = "meristem", Dividing = "meristem", `Embryo radicle` = "meristem",
+                   `Embryo, abaxial leaf primordia` = "meristem",
+                   `Young silique` = "silique_seed", `Mature silique` = "silique_seed", `Silique seed` = "silique_seed",
+                   `Seed coat` = "silique_seed",
+                   Tapetum = "flower", Pollen = "flower", Anther = "flower", `Male meiocyte` = "flower",
+                   `Developing ovule` = "flower")
+audit_all$label_family    <- unname(tissue_family[audit_all$label])
+audit_all$best_set_family <- unname(tissue_family[audit_all$best_set])
+audit_all$matches_label   <- audit_all$label == audit_all$best_set
+audit_all$same_family     <- audit_all$label_family == audit_all$best_set_family
+audit_all$testable        <- !is.na(audit_all$own_z)
+
+testable_audit <- subset(audit_all, label != "Unannotated" & testable)
+agreement_by_file <- do.call(rbind, lapply(split(testable_audit, testable_audit$file), function(file_rows) {
+  data.frame(file = file_rows$file[1],
+             n_clusters = nrow(file_rows),
+             exact_agreement = round(mean(file_rows$matches_label), 2),
+             family_agreement = round(mean(file_rows$same_family, na.rm = TRUE), 2),
+             cell_weighted_exact_agreement = round(sum(file_rows$n_cells[file_rows$matches_label]) / sum(file_rows$n_cells), 2))
+}))
+agreement_by_file
+
+agreement_by_label <- aggregate(matches_label ~ label, data = testable_audit, FUN = mean)
+agreement_by_label[order(agreement_by_label$matches_label), ]
+
+# Strong cross-family mismatches: the candidates for genuine mislabeling
+subset(audit_all, testable & !matches_label & !same_family & best_z >= 1)[, c("file", "cluster", "label", "n_cells", "best_set", "best_z", "own_z")]
+```
+
+### QC: top differentially expressed genes of suspect clusters (suggested)
+
+**Question.** What do the top markers of the clusters flagged above actually say about identity? Suspect clusters: flower 5, 8, 11; seedling 3d 5, 9; stem 8, 9; seed 125d 10. Read the top 20 genes against known biology, then compare with the authors' Supplementary Table 2 and web portal. If the portal shows the same cluster-to-label assignments, the issue is in their labeling and not in this code.
+
+Notes from the paper's methods for context: marker genes per cluster were found with `FindAllMarkers` (adjusted P \< 0.0005, average log2 fold change \> 2; 183 clusters), then removed if expression in the target cluster was not more than fourfold higher than in any cluster from other organs, or if log2 TPM exceeded 5 in any cluster from other organs. Organs were defined as: seeds (0 d and 1.25 d), seedlings (3, 6, 12 d), rosettes (21 and 30 d), stems, flowers and siliques.
+
+```{r 6_qc_top_markers_of_suspect_clusters, eval=run_qc}
+top_markers_for_clusters <- function(file_path, cluster_ids, number_of_genes = 20) {
+  loaded <- read_seurat_counts(file_path)
+  seurat_object <- loaded$seurat_object
+  DefaultAssay(seurat_object) <- "RNA"
+  Idents(seurat_object) <- "seurat_clusters"     # uses the existing normalized RNA data; do not renormalize
+  results <- lapply(setNames(cluster_ids, cluster_ids), function(cluster_id) {
+    markers <- FindMarkers(seurat_object, ident.1 = cluster_id, only.pos = TRUE,
+                           min.pct = 0.25, logfc.threshold = 0.5, max.cells.per.ident = 500)
+    head(markers[order(-markers$avg_log2FC), ], number_of_genes)
+  })
+  rm(loaded, seurat_object); gc()
+  results
+}
+
+suspect_clusters <- list(
+  "GSE226097_flower_250805.rds"     = c("5", "8", "11"),
+  "GSE226097_seedling_3d_250805.rds" = c("5", "9"),
+  "GSE226097_stem_250805.rds"       = c("8", "9"),
+  "GSE226097_seed_125d_250805.rds"  = c("10")
+)
+suspect_cluster_markers <- lapply(names(suspect_clusters), function(file_name) {
+  top_markers_for_clusters(file.path(atlas_input_directory, file_name), suspect_clusters[[file_name]])
+})
+names(suspect_cluster_markers) <- names(suspect_clusters)
+suspect_cluster_markers
+```
+
+# Part 7: Tau variants
+
+**Summary so far.** Pooled tau by cell type (CPM and TPM) is computed in Part 3. Its main limitation is that pooled tau mixes cell-type specificity with organ/stage breadth. The grant's separate environment axis (tau_env) is a different quantity. The drafts below address breadth; both depend on resolving the label questions in Part 6 first.
+
+### Pooled by cell type
+
+Already computed: `tau_celltype` (selected normalization), `tau_cpm_celltype`, `tau_tpm_celltype`.
+
+### Within-context tau
+
+Tau computed inside each organ\|stage (only contexts with at least 4 cell types, since tau is too coarse with fewer), then averaged across contexts.
+
+```{r 7_tau_within_context}
+context_column_groups <- split(seq_len(ncol(log2_normalized)), column_metadata_kept$context)
+context_column_groups <- context_column_groups[sapply(context_column_groups, length) >= 4]
+
+tau_by_context <- sapply(context_column_groups, function(column_indices) {
+  apply(log2_normalized[, column_indices, drop = FALSE], 1, calculate_tau)
+})
+tau_within_context <- rowMeans(tau_by_context, na.rm = TRUE)
+```
+
+### Pooled tau with organ-breadth covariate
+
+Number of organ\|stage contexts in which each gene is expressed (mean normalized expression \>= 1), to use as a covariate in partial correlations or enrichment models.
+
+```{r 7_organ_breadth_covariate}
+n_contexts_expressed <- rowSums(sapply(split(seq_len(ncol(normalized_counts)), column_metadata_kept$context),
+                                       function(column_indices) rowMeans(normalized_counts[, column_indices, drop = FALSE]) >= 1))
+```
+
+# Part 8: Open issues and next steps
+
+1.  **Label validation.** Run `qc_atlas_matches_raw_counts`, rerun the unfiltered cluster audit, and run the differential expression checks on the suspect clusters; compare with the authors' Supplementary Table 2 and portal. Raise the discordance with the PI; consider contacting the authors if the portal supports a swap.
+2.  **Sensitivity analysis.** Run the downstream steps with and without the suspect columns (stem Trichome/Xylem/Cambium, seedling 3d Trichoblast/Phloem, flower Pollen/Tapetum). Do not relabel anything unless it is confirmed independently.
+3.  **Expression threshold for tau.** Settle the filter after the threshold sensitivity QC; define it in counts or on pooled columns, keep a `tau_ok` flag rather than dropping rows, and compare with the lowest TPM plotted in Fig 4B.
+4.  **Tau design.** Choose among pooled tau, within-context tau, and pooled tau with an `n_contexts_expressed` covariate; decide how to handle Meristematic (a mixture), the silique labels, and cell types without marker sets.
+5.  **Fig 4B.** Needs per-gene pi_n/pi_s from the 1001 Genomes accessions (not from the atlas); the atlas supplies tau_cell and the per-cell-type "expressed" sets.
+6.  **Beyond Step 1.** Preprocess the genome-environment scan summary statistics (variant-to-gene mapping, gene-level score), then cell-type enrichment / polygenic scores, then the drought and heat expression cross-check.
