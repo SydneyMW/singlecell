@@ -39,7 +39,7 @@ where
 For SNP $`i`$ with LFMM p-value $`p_i`$ and effect size $`\beta_i`$, the signed, calibrated z-score is
 
 ```math
-z_i = \operatorname{sign}(\beta_i)\, \Phi^{-1}\!\left(1 - \frac{p_i}{2}\right), \qquad \lambda = \frac{\operatorname{median}_i\left(z_i^2\right)}{0.455}, \qquad z_i^{\mathrm{cal}} = \frac{z_i}{\sqrt{\lambda}}
+z_i = \mathrm{sign}(\beta_i)\, \Phi^{-1}\!\left(1 - \frac{p_i}{2}\right), \qquad \lambda = \frac{\mathrm{median}_i\left(z_i^2\right)}{0.455}, \qquad z_i^{\mathrm{cal}} = \frac{z_i}{\sqrt{\lambda}}
 ```
 
 For gene $`g`$, take its lead SNP and rank it among genes with a similar number of SNPs:
