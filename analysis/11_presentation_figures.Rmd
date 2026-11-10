@@ -1,0 +1,397 @@
+---
+title: "11 Presentation figures: progress summary"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+**Reads:** outputs of scripts 02–10 (nothing is recomputed except small summaries), plus, for the data-source figure, the archived kmate extraction in `archive/data/kmate/`.
+**Writes:** `figures/11_<chunk>-1.png` at 200 dpi, sized for a 16:9 slide.
+
+Style:
+- Color comes from the reference palette: slot 1 blue `#2a78d6` for the focus series, slot 2 orange `#eb6834` for the contrast series, and muted gray `#898781` for context.
+- Ordered tiers use the blue ordinal ramp (step 250 → 550).
+- Gridlines are hairlines, and only the points that matter carry labels.
+
+```{r setup, include=FALSE}
+source(here::here("config.R"))
+setup_rmd("11")
+knitr::opts_chunk$set(dpi = 200, fig.width = 10, fig.height = 5.6, message = FALSE, warning = FALSE, dev.args = list(bg = "#fcfcfb"))
+suppressPackageStartupMessages({ library(ggplot2); library(patchwork); library(ggrepel) })
+
+col_focus    <- "#2a78d6"   # categorical slot 1
+col_contrast <- "#eb6834"   # categorical slot 2
+col_third    <- "#1baf7a"   # categorical slot 3
+col_context  <- "#898781"   # muted ink: everything not in focus
+ink_primary  <- "#0b0b0b"; ink_secondary <- "#52514e"
+grid_ink     <- "#e1e0d9"; axis_ink <- "#c3c2b7"; surface <- "#fcfcfb"
+tier_colors  <- c(significant = "#1c5cab", relaxed = "#86b6ef", `not supported` = "#d6d5d0")   # ordinal ramp + neutral
+
+theme_talk <- function(base_size = 15) {
+  theme_minimal(base_size = base_size) +
+    theme(plot.background  = element_rect(fill = surface, colour = NA),
+          panel.background = element_rect(fill = surface, colour = NA),
+          panel.grid.major = element_line(colour = grid_ink, linewidth = 0.3),
+          panel.grid.minor = element_blank(),
+          axis.line        = element_line(colour = axis_ink, linewidth = 0.4),
+          axis.text        = element_text(colour = ink_secondary),
+          axis.title       = element_text(colour = ink_secondary),
+          plot.title       = element_text(colour = ink_primary, face = "bold", size = base_size + 3),
+          plot.subtitle    = element_text(colour = ink_secondary, margin = margin(b = 10)),
+          plot.caption     = element_text(colour = col_context, size = base_size - 4, hjust = 0),
+          plot.title.position = "plot", plot.caption.position = "plot",
+          legend.position  = "top", legend.justification = "left",
+          legend.text      = element_text(colour = ink_secondary),
+          strip.text       = element_text(colour = ink_primary, face = "bold", hjust = 0),
+          plot.margin      = margin(14, 18, 10, 14))
+}
+theme_set(theme_talk())
+
+atlas_normalized <- readRDS(paths$atlas_normalized)
+tau_results      <- readRDS(paths$tau)
+marker_results   <- readRDS(paths$marker_scores)
+gea_results      <- readRDS(paths$gea_calibrated)
+analysed_samples <- readRDS(paths$analysed_samples)
+gene_stat        <- readRDS(paths$gene_stat)
+stage_a_results  <- readRDS(paths$stage_a)
+frequency_checks <- readRDS(paths$freq_checks)
+stage_b          <- readRDS(paste0(paths$stage_b_prefix, "_scores_", stage_a_policy, ".rds"))
+```
+
+# 1. Pipeline overview
+
+```{r pipeline_overview, fig.height=5.2}
+boxes <- data.frame(
+  id    = c("atlas", "weights", "scan", "genes", "stage_a", "freq", "stage_b"),
+  x     = c(1, 2.6, 1, 2.6, 4.2, 4.2, 5.8),
+  y     = c(3, 3, 1.6, 1.6, 2.3, 0.6, 1.45),
+  title = c("Single-cell atlas", "Cell-type weights", "GrENE-net LFMM scan", "Gene lead SNPs",
+            "Stage A: enrichment", "Allele frequencies", "Stage B: climate score"),
+  body  = c(sprintf("GSE226097, 10 organ|stage files\n%d cell types after QC", ncol(atlas_normalized$tpm_pooled)),
+            sprintf("W = tau x share\n%s genes weighted", format(nrow(stage_a_results$include$weights), big.mark = ",")),
+            sprintf("BIO1, %s SNPs\nlambda = %.2f, calibrated z", format(nrow(gea_results$gea), big.mark = ","), gea_results$inflation_factor),
+            sprintf("gene +/- 1 kb, max |z|\n%s genes, %s lead SNPs", format(nrow(gene_stat), big.mark = ","), format(uniqueN(gene_stat$lead_snp), big.mark = ",")),
+            sprintf("2 nulls x %s permutations\n%s pass", format(n_permutations, big.mark = ","), paste(stage_a_results$include$passing, collapse = " + ")),
+            sprintf("hapFIRE, un-switched\n%d plots, %d sites", nrow(analysed_samples), length(unique(analysed_samples$site))),
+            "PS = sum W z dp / sum W\nper plot, per cell type"),
+  focus = c(FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, TRUE))
+arrows <- data.frame(from = c("atlas", "weights", "scan", "genes", "genes", "freq", "stage_a"),
+                     to   = c("weights", "stage_a", "genes", "stage_a", "freq", "stage_b", "stage_b"))
+arrows <- cbind(arrows, boxes[match(arrows$from, boxes$id), c("x", "y")], boxes[match(arrows$to, boxes$id), c("x", "y")])
+names(arrows)[3:6] <- c("x0", "y0", "x1", "y1")
+half_w <- 0.68; half_h <- 0.42
+# shorten each arrow so it starts and ends at the box edge
+shrink <- function(x0, y0, x1, y1) {
+  dx <- x1 - x0; dy <- y1 - y0
+  t_edge <- pmin(ifelse(dx == 0, Inf, half_w / abs(dx)), ifelse(dy == 0, Inf, half_h / abs(dy)))
+  data.frame(xs = x0 + dx * t_edge, ys = y0 + dy * t_edge, xe = x1 - dx * t_edge, ye = y1 - dy * t_edge)
+}
+arrows <- cbind(arrows, shrink(arrows$x0, arrows$y0, arrows$x1, arrows$y1))
+
+ggplot() +
+  geom_segment(data = arrows, aes(x = xs, y = ys, xend = xe, yend = ye), colour = col_context, linewidth = 0.6,
+               arrow = arrow(length = unit(7, "pt"), type = "closed")) +
+  geom_rect(data = boxes, aes(xmin = x - half_w, xmax = x + half_w, ymin = y - half_h, ymax = y + half_h, colour = focus),
+            fill = surface, linewidth = 0.9) +
+  geom_text(data = boxes, aes(x = x, y = y + 0.17, label = title), fontface = "bold", size = 4.3, colour = ink_primary) +
+  geom_text(data = boxes, aes(x = x, y = y - 0.12, label = body), size = 3.3, colour = ink_secondary, lineheight = 0.95) +
+  scale_colour_manual(values = c(`TRUE` = col_focus, `FALSE` = axis_ink), guide = "none") +
+  coord_cartesian(xlim = c(0.25, 6.55), ylim = c(0.1, 3.5), expand = FALSE) +
+  labs(title = "From single-cell expression to a cell-type-partitioned polygenic climate score",
+       subtitle = "Stage A gates which cell types carry BIO1 signal; Stage B scores every GrENE-net plot on them") +
+  theme_void(base_size = 15) +
+  theme(plot.background = element_rect(fill = surface, colour = NA),
+        plot.title = element_text(colour = ink_primary, face = "bold", size = 18),
+        plot.subtitle = element_text(colour = ink_secondary, margin = margin(b = 6)),
+        plot.title.position = "plot", plot.margin = margin(14, 18, 10, 14))
+```
+
+# 2. The atlas: cell types by organ and stage
+
+```{r atlas_coverage, fig.height=6.4}
+column_metadata <- atlas_normalized$column_metadata
+coverage <- subset(column_metadata, base_keep)
+celltype_order <- names(sort(tapply(coverage$n_cells, coverage$celltype, sum)))
+context_order  <- c("seed|0d", "seed|125d", "seedling|3d", "seedling|6d", "seedling|12d",
+                    "rosette|21d", "rosette|30d", "stem|37d", "flower|42d", "silique|47d")
+coverage$celltype <- factor(coverage$celltype, levels = celltype_order)
+coverage$context  <- factor(coverage$context, levels = intersect(context_order, unique(coverage$context)))
+coverage$status   <- ifelse(coverage$is_suspect, "suspect label", "label supported")
+
+ggplot(coverage, aes(context, celltype)) +
+  geom_point(aes(size = n_cells, colour = status), alpha = 0.9) +
+  scale_size_area(max_size = 11, breaks = c(100, 1000, 5000), labels = scales::comma, name = "nuclei") +
+  scale_colour_manual(values = c("label supported" = col_focus, "suspect label" = col_contrast), name = NULL) +
+  labs(title = sprintf("%s nuclei in %d columns across %d organ|stage contexts",
+                       format(sum(coverage$n_cells), big.mark = ","), nrow(coverage), nlevels(coverage$context)),
+       subtitle = sprintf("One dot per pseudobulk column; orange = failed marker checks; %d of %d cell types are in one context",
+                          sum(table(unique(coverage[, c("celltype", "context")])$celltype) == 1), nlevels(droplevels(coverage$celltype))),
+       x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1), panel.grid.major = element_line(colour = grid_ink, linewidth = 0.25),
+        axis.line = element_blank(), legend.box = "horizontal", legend.margin = margin(0, 18, 0, 0))
+```
+
+# 3. Cell-type specificity (tau)
+
+```{r tau_distribution}
+tau_frame <- data.frame(tau = tau_results$tau_celltype, max_tpm = apply(atlas_normalized$normalized_pooled, 1, max))
+tau_frame <- subset(tau_frame, !is.na(tau) & max_tpm >= minimum_expression_tpm)
+reference_genes <- c(ACT2 = "AT3G18780", UBQ10 = "AT4G05320", EF1A = "AT5G60390", PP2AA3 = "AT1G13320", TIP41 = "AT4G34270")
+reference_tau <- data.frame(gene = names(reference_genes), tau = tau_results$tau_celltype[reference_genes])
+
+ggplot(tau_frame, aes(tau)) +
+  geom_histogram(binwidth = 0.02, boundary = 0, fill = col_focus, colour = surface, linewidth = 0.3) +
+  geom_rug(data = reference_tau, aes(x = tau), colour = col_contrast, linewidth = 1.2, length = unit(0.05, "npc")) +
+  annotate("segment", x = min(reference_tau$tau), xend = max(reference_tau$tau), y = -45, yend = -45, colour = col_contrast, linewidth = 1) +
+  annotate("text", x = max(reference_tau$tau) + 0.03, y = -45, hjust = 0, size = 3.8, colour = ink_secondary,
+           label = sprintf("housekeeping genes (%s): tau %.2f-%.2f", paste(reference_tau$gene, collapse = ", "),
+                           min(reference_tau$tau), max(reference_tau$tau))) +
+  scale_x_continuous(limits = c(0, 1), breaks = seq(0, 1, 0.2), expand = expansion(mult = 0.01)) +
+  scale_y_continuous(labels = scales::comma, expand = expansion(mult = c(0.06, 0.05))) +
+  labs(title = "Tau separates broadly expressed from cell-type-specific genes",
+       subtitle = sprintf("%s genes with max TPM >= %g in some cell type; housekeeping genes (orange) sit at low tau",
+                          format(nrow(tau_frame), big.mark = ","), minimum_expression_tpm),
+       x = "tau (log2 TPM + 1, 23 pooled cell types)", y = "genes")
+```
+
+# 4. Label validation
+
+```{r label_validation_by_context, fig.height=5.6}
+mean_rank_own <- function(score_by_set, contexts, labels, permute = FALSE) {
+  ranks <- c()
+  for (context_name in unique(contexts)) {
+    idx <- which(contexts == context_name)
+    lab <- if (permute) sample(labels[idx]) else labels[idx]
+    for (j in seq_along(idx)) {
+      if (!lab[j] %in% rownames(score_by_set)) next
+      s <- score_by_set[lab[j], idx]
+      if (is.na(s[j])) next
+      ranks <- c(ranks, rank(-s, ties.method = "min", na.last = "keep")[j] / sum(!is.na(s)))
+    }
+  }
+  mean(ranks)
+}
+set.seed(1)
+per_context <- do.call(rbind, lapply(unique(marker_results$column_context), function(context_name) {
+  idx <- marker_results$column_context == context_name
+  scores <- marker_results$marker_scores_by_set[, idx, drop = FALSE]
+  contexts <- marker_results$column_context[idx]; labels <- marker_results$column_label[idx]
+  null <- replicate(2000, mean_rank_own(scores, contexts, labels, permute = TRUE))
+  observed <- mean_rank_own(scores, contexts, labels)
+  data.frame(context = context_name, observed = observed, null_mean = mean(null),
+             p = (1 + sum(null <= observed)) / (1 + length(null)))
+}))
+per_context$suspect <- per_context$context %in% suspect_contexts
+per_context$context <- factor(per_context$context, levels = per_context$context[order(-per_context$observed)])
+
+ggplot(per_context, aes(y = context)) +
+  geom_segment(aes(x = null_mean, xend = observed, yend = context), colour = axis_ink, linewidth = 0.8) +
+  geom_point(aes(x = null_mean), colour = col_context, size = 3.2) +
+  geom_point(aes(x = observed, colour = suspect), size = 4) +
+  geom_text(aes(x = pmin(observed, null_mean) - 0.015, label = sprintf("p = %.2f", p)), hjust = 1, size = 3.5, colour = ink_secondary) +
+  scale_colour_manual(values = c(`FALSE` = col_focus, `TRUE` = col_contrast),
+                      labels = c(`FALSE` = "observed labels", `TRUE` = "observed, suspect context"), name = NULL) +
+  scale_x_continuous(limits = c(0.15, 0.72), breaks = seq(0.2, 0.7, 0.1)) +
+  labs(title = "Deposited labels beat shuffled labels in 7 of 10 contexts",
+       subtitle = "Mean normalized rank of each column's own marker set (lower = better); grey = shuffled-label null",
+       x = "mean normalized rank of own marker set", y = NULL,
+       caption = "Literature markers (Lee et al. 2025, Table S1); p from 2,000 within-context label shuffles.\nStem 37d, seedling 3d and flower 42d hold the suspect columns.") +
+  theme(panel.grid.major.y = element_blank())
+```
+
+# 5. Scan calibration
+
+```{r scan_calibration, fig.height=5.4}
+gea <- gea_results$gea
+set.seed(1)
+n_points <- 2e4
+sampled <- gea[sample(.N, n_points)]
+qq <- rbind(data.frame(version = "raw", expected = qchisq(ppoints(n_points), 1), observed = sort(sampled$z_raw^2)),
+            data.frame(version = "calibrated", expected = qchisq(ppoints(n_points), 1), observed = sort(sampled$z_calibrated^2)))
+qq$version <- factor(qq$version, levels = c("raw", "calibrated"))
+lambda_chr <- gea[, .(lambda = median(z_raw^2) / qchisq(0.5, 1)), by = chromosome][order(chromosome)]
+
+qq_plot <- ggplot(qq, aes(expected, observed, colour = version)) +
+  geom_abline(slope = 1, intercept = 0, colour = axis_ink, linewidth = 0.5) +
+  geom_line(linewidth = 1) +
+  annotate("text", x = 7.5, y = 7.5 * gea_results$inflation_factor + 1.5, label = "raw", colour = col_contrast, size = 4.2, hjust = 0) +
+  annotate("text", x = 9, y = 7.2, label = "calibrated", colour = col_focus, size = 4.2, hjust = 0) +
+  scale_colour_manual(values = c(raw = col_contrast, calibrated = col_focus), guide = "none") +
+  coord_cartesian(xlim = c(0, 12), ylim = c(0, 30)) +
+  labs(x = "expected chi-square (1 df)", y = "observed z^2", subtitle = "QQ plot, 20,000 random SNPs")
+lambda_plot <- ggplot(lambda_chr, aes(x = lambda, y = factor(paste0("chr", chromosome), levels = rev(paste0("chr", 1:5))))) +
+  geom_vline(xintercept = 1, colour = axis_ink, linewidth = 0.6) +
+  geom_vline(xintercept = gea_results$inflation_factor, colour = col_contrast, linewidth = 0.6) +
+  geom_point(colour = col_contrast, size = 4) +
+  annotate("text", x = gea_results$inflation_factor - 0.03, y = 5.45, label = sprintf("genome-wide %.2f", gea_results$inflation_factor),
+           colour = ink_secondary, size = 3.6, hjust = 1) +
+  scale_x_continuous(limits = c(0.9, 2.6)) +
+  labs(x = "lambda (raw)", y = NULL, subtitle = "Inflation is genome-wide, not regional")
+qq_plot + lambda_plot + plot_layout(widths = c(1.4, 1)) +
+  plot_annotation(title = sprintf("The LFMM scan is inflated (lambda = %.2f); z is rescaled by sqrt(lambda)", gea_results$inflation_factor),
+                  subtitle = sprintf("%s SNPs; Bonferroni hits drop from %d (raw) to %d (calibrated); Stage A is unaffected",
+                                     format(nrow(gea), big.mark = ","), sum(gea$p_value <= 0.05 / nrow(gea)), sum(gea$p_calibrated <= 0.05 / nrow(gea))),
+                  theme = theme_talk(14))
+```
+
+# 6. Stage A: which cell types carry BIO1 signal?
+
+```{r stage_a_enrichment, fig.height=6.6}
+stage_a <- stage_a_results[[stage_a_policy]]$table
+stage_a$worst_q <- pmax(stage_a$q_matched, stage_a$q_circular)
+stage_a$tier <- factor(ifelse(stage_a$worst_q <= significant_q, "significant",
+                       ifelse(stage_a$worst_q <= relaxed_q, "relaxed", "not supported")),
+                       levels = c("significant", "relaxed", "not supported"))
+stage_a$shift_pp <- (stage_a$observed_E - 0.5) * 100
+stage_a$cell_type <- factor(stage_a$cell_type, levels = stage_a$cell_type[order(stage_a$shift_pp)])
+stage_a$label <- ifelse(stage_a$tier == "significant", sprintf("q = %.3f / %.3f", stage_a$q_matched, stage_a$q_circular), NA)
+
+ggplot(stage_a, aes(y = cell_type, x = shift_pp)) +
+  geom_vline(xintercept = 0, colour = axis_ink, linewidth = 0.6) +
+  geom_segment(aes(x = 0, xend = shift_pp, yend = cell_type, colour = tier), linewidth = 1.6, lineend = "round") +
+  geom_point(aes(colour = tier), size = 3.4) +
+  geom_text(aes(label = label), na.rm = TRUE, hjust = -0.12, size = 3.5, colour = ink_secondary) +
+  scale_colour_manual(values = tier_colors, drop = FALSE,
+                      labels = c(significant = sprintf("q <= %.2f, both nulls", significant_q),
+                                 relaxed = sprintf("q <= %.2f, both nulls", relaxed_q), `not supported` = "not supported"),
+                      name = NULL) +
+  scale_x_continuous(limits = c(min(stage_a$shift_pp) - 0.2, max(stage_a$shift_pp) + 1.2)) +
+  labs(title = "Guard cells and Stele are enriched for BIO1-associated genes",
+       subtitle = "Weighted mean association percentile of each cell type's genes, minus the 50th percentile",
+       x = "enrichment E_c - 0.5 (percentile points)", y = NULL,
+       caption = sprintf("Nulls: shuffle within expression quartiles (matched) and circular shift along the genome;\n%s permutations each, BH per null. Labels: q matched / q circular.",
+                         format(n_permutations, big.mark = ","))) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+```{r stage_a_robustness, fig.width=7.5, fig.height=6}
+shared <- intersect(stage_a_results$include$table$cell_type, stage_a_results$exclude$table$cell_type)
+robust <- data.frame(cell_type = shared,
+                     include = stage_a_results$include$table$z_circular[match(shared, stage_a_results$include$table$cell_type)],
+                     exclude = stage_a_results$exclude$table$z_circular[match(shared, stage_a_results$exclude$table$cell_type)])
+robust$focus <- robust$cell_type %in% stage_a_results$include$passing
+ggplot(robust, aes(include, exclude)) +
+  geom_abline(slope = 1, intercept = 0, colour = axis_ink, linewidth = 0.5) +
+  geom_point(aes(colour = focus), size = 3.6) +
+  geom_text_repel(data = subset(robust, focus | abs(include) > 1.5), aes(label = cell_type), size = 3.8,
+                  colour = ink_secondary, min.segment.length = 0, segment.colour = axis_ink, box.padding = 0.5) +
+  scale_colour_manual(values = c(`TRUE` = col_focus, `FALSE` = col_context), guide = "none") +
+  coord_equal() +
+  labs(title = "The result does not depend on the suspect columns",
+       subtitle = sprintf("Stage A z (circular null) with and without them\nr = %.2f across %d shared cell types",
+                          cor(robust$include, robust$exclude), nrow(robust)),
+       x = "z, suspect columns included", y = "z, suspect columns excluded")
+```
+
+# 7. Choosing the allele-frequency source
+
+```{r frequency_source_check, fig.height=5.2}
+kmate_path <- here("archive", "data", "kmate", "lead_snps_plot_freq_randswitch_UNORIENTED.csv")
+panels <- list()
+if (file.exists(kmate_path)) {
+  kmate <- fread(kmate_path)
+  ld_env <- new.env(); load(paths$ld_pruned_wide, envir = ld_env); p_ld_wide <- as.data.table(ld_env$p_ld_wide)
+  hapfire <- fread(paths$lead_snp_freq)
+  per_snp_cor <- function(freq) {
+    plots <- intersect(setdiff(names(freq), "snp_id"), names(p_ld_wide))
+    shared <- intersect(freq$snp_id, p_ld_wide$snp)
+    A <- as.matrix(freq[match(shared, snp_id), ..plots]); B <- as.matrix(p_ld_wide[match(shared, snp), ..plots])
+    sapply(seq_along(shared), function(i) { ok <- is.finite(A[i, ]) & is.finite(B[i, ]); if (sum(ok) < 10) NA else cor(A[i, ok], B[i, ok]) })
+  }
+  agreement <- rbind(data.frame(source = "kmate randswitch", r = per_snp_cor(kmate)),
+                     data.frame(source = "hapFIRE (used)", r = per_snp_cor(hapfire)))
+  agreement$source <- factor(agreement$source, levels = c("kmate randswitch", "hapFIRE (used)"))
+  panels$agreement <- ggplot(subset(agreement, is.finite(r)), aes(r, fill = source)) +
+    geom_histogram(binwidth = 0.05, boundary = -1, colour = surface, linewidth = 0.3) +
+    facet_wrap(~ source, ncol = 1, scales = "free_y") +
+    scale_fill_manual(values = c("kmate randswitch" = col_contrast, "hapFIRE (used)" = col_focus), guide = "none") +
+    scale_x_continuous(limits = c(-1.05, 1.05)) +
+    labs(x = "per-SNP correlation across plots", y = "SNPs",
+         subtitle = "Agreement with the LD-pruned reference:\nkmate flips about half the SNPs")
+}
+orientation <- data.frame(source = factor(c("kmate\nrandswitch", "LD-pruned\nreference", "hapFIRE\n(used)"),
+                                          levels = c("kmate\nrandswitch", "LD-pruned\nreference", "hapFIRE\n(used)")),
+                          share = c(0.51, 0.944, frequency_checks$orientation_share))
+panels$orientation <- ggplot(orientation, aes(source, share, fill = source)) +
+  geom_hline(yintercept = 0.5, colour = axis_ink, linewidth = 0.6) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = sprintf("%.2f", share)), vjust = -0.5, size = 4.4, colour = ink_primary) +
+  annotate("text", x = 0.5, y = 0.46, label = "chance", hjust = 0.5, size = 3.6, colour = ink_secondary) +
+  scale_fill_manual(values = c("kmate\nrandswitch" = col_contrast, "LD-pruned\nreference" = col_context, "hapFIRE\n(used)" = col_focus), guide = "none") +
+  scale_y_continuous(limits = c(0, 1.08), breaks = seq(0, 1, 0.25), expand = expansion(mult = 0)) +
+  labs(x = NULL, y = "share of top-500 lead SNPs", subtitle = "Allele direction agrees\nwith LFMM z (orientation check)")
+wrap_plots(panels, widths = if (length(panels) == 2) c(1.2, 1) else 1) +
+  plot_annotation(title = "The un-switched hapFIRE frequencies match the polarity LFMM was run on",
+                  subtitle = sprintf("hapFIRE: %s lead SNPs x %d plots; identical to the LD-pruned file on %d shared SNPs;\nfounder p0 vs mean across plots r = %.3f",
+                                     format(frequency_checks$coverage[["snps"]], big.mark = ","), frequency_checks$coverage[["plots"]],
+                                     frequency_checks$ld_pruned[["shared_snps"]], frequency_checks$founders[["cor_founder_plot_mean"]]),
+                  theme = theme_talk(14))
+```
+
+# 8. Stage B: polygenic climate scores per plot
+
+```{r stage_b_site_scores, fig.height=5.4}
+site_summary <- stage_b$site_summary
+plot_summary <- stage_b$plot_summary
+rule <- if ("significant" %in% names(stage_b$scores)) "significant" else "all"
+score_column <- paste0("mean_", rule)
+r_site <- cor(site_summary[[score_column]], site_summary$bio1)
+
+site_plot <- ggplot(site_summary, aes(bio1, .data[[score_column]])) +
+  geom_hline(yintercept = 0, colour = axis_ink, linewidth = 0.5) +
+  geom_point(data = plot_summary, aes(bio1, .data[[score_column]]), colour = col_context, alpha = 0.35, size = 1.6,
+             position = position_jitter(width = 0.12, height = 0, seed = 1)) +
+  geom_smooth(method = "lm", se = FALSE, colour = ink_secondary, linewidth = 0.6, formula = y ~ x) +
+  geom_point(colour = col_focus, size = 3.4) +
+  labs(x = "site BIO1, mean annual temperature (C)", y = "polygenic climate score",
+       subtitle = sprintf("Blue = site mean (r = %.2f); grey = individual plots", r_site))
+selection_plot <- ggplot(plot_summary, aes(genomewide, .data[[score_column]])) +
+  geom_abline(slope = 1, intercept = 0, colour = axis_ink, linewidth = 0.5) +
+  geom_point(colour = col_focus, alpha = 0.6, size = 1.8) +
+  coord_equal() +
+  labs(x = "genome-wide reference score", y = sprintf("%s cell types score", rule),
+       subtitle = sprintf("Plots: r = %.3f with the genome-wide score", cor(plot_summary$genomewide, plot_summary[[score_column]])))
+site_plot + selection_plot + plot_layout(widths = c(1.5, 1)) +
+  plot_annotation(title = sprintf("Plot scores for the %s cell types (%s) track site temperature",
+                                  rule, paste(stage_b$selected_cell_types[[rule]], collapse = " + ")),
+                  subtitle = "Expected by construction: z and allele changes come from the same plots (descriptive, not a validation)",
+                  caption = "PS = sum_g W z dp / sum_g W; dp = change in lead-SNP frequency from the founders; mean over the selected cell types.",
+                  theme = theme_talk(14))
+```
+
+```{r stage_b_celltype_specific, fig.height=5}
+specific <- as.data.frame(stage_b$specific[[rule]])
+specific$site <- plot_summary$site; specific$bio1 <- plot_summary$bio1
+specific_long <- do.call(rbind, lapply(stage_b$selected_cell_types[[rule]], function(cell_type) {
+  site_mean <- aggregate(specific[[cell_type]], by = list(site = specific$site, bio1 = specific$bio1), FUN = mean)
+  data.frame(cell_type = cell_type, bio1 = site_mean$bio1, score = site_mean$x)
+}))
+r_labels <- aggregate(cbind(score, bio1) ~ cell_type, data = specific_long, FUN = function(v) NA)
+r_labels$r <- sapply(r_labels$cell_type, function(ct) with(subset(specific_long, cell_type == ct), cor(score, bio1)))
+ggplot(specific_long, aes(bio1, score)) +
+  geom_hline(yintercept = 0, colour = axis_ink, linewidth = 0.6) +
+  geom_point(colour = col_third, size = 3.2) +
+  geom_text(data = r_labels, aes(x = -Inf, y = Inf, label = sprintf("r = %.2f", r)), hjust = -0.2, vjust = 1.5,
+            size = 4, colour = ink_secondary) +
+  facet_wrap(~ cell_type) +
+  labs(title = "After removing the genome-wide signal, what remains differs by cell type",
+       subtitle = "Site mean of each cell type's score minus the genome-wide reference score (not yet validated)",
+       x = "site BIO1 (C)", y = "score minus genome-wide")
+```
+
+# Key numbers
+
+```{r key_numbers}
+data.frame(
+  item = c("Pseudobulk columns used (cell type x context)", "Cell types", "Genes with weights (Stage A)",
+           "LFMM SNPs", "Genomic inflation lambda", "Genes with a lead SNP", "Distinct lead SNPs",
+           "Stage A cell types passing (both nulls, q <= 0.05)", "GrENE-net plots scored", "Sites",
+           "Orientation check (hapFIRE)"),
+  value = c(sum(atlas_normalized$column_metadata$keep), ncol(atlas_normalized$tpm_pooled),
+            format(length(stage_a_results$include$genes), big.mark = ","),
+            format(nrow(gea), big.mark = ","), sprintf("%.2f", gea_results$inflation_factor),
+            format(nrow(gene_stat), big.mark = ","), format(uniqueN(gene_stat$lead_snp), big.mark = ","),
+            paste(stage_a_results$include$passing, collapse = ", "), nrow(plot_summary),
+            length(unique(plot_summary$site)), sprintf("%.3f", frequency_checks$orientation_share)))
+```

@@ -33,39 +33,50 @@ set.seed(1)
 
 Raw-object checks show labels are assigned per cluster (each `seurat_clusters` value carries exactly one `CellType`), so a mismatch means the cluster-to-name mapping inside the deposited object disagrees with the markers; this cannot be created or fixed by the pseudobulk code.
 
-**Results recorded so far**
+**Results (current run, 10 Nov 2026; suspect columns included, TPM)**
 
-- Overall permutation test (labels shuffled within each context): mean normalized rank of the own marker set 0.445 vs 0.587 under the null (p \< 1e-4). Labels are not random, but the observed value is far from perfect.
-- Per-context results:
+- **Scoreable labels.** 20 of 23 labels have a marker set with at least 3 detected genes. Developing ovule, Embryo/abaxial leaf primordia and Silique seed have none and drop out of the tests below.
+- **Overall permutation test** (labels shuffled within each context): the mean normalized rank of the own marker set is 0.450, against 0.587 under the null (p = 2e-4, 10,000 shuffles). Labels are clearly better than random, but far from perfect.
+- **Without the three suspect contexts** (flower 42d, stem 37d, seedling 3d): 0.356 against 0.593 (p = 1e-4), clearly better than the pooled 0.450.
+- **Rank 1 hit rate.** The labeled column is the top scorer in 17 of 52 (set, context) rows (0.33), against 9.0 expected by chance (0.17). 32 of 52 rows (0.62) are within the top 2.
+- **Per context:**
 
-| Context      | Columns | Observed | Null mean | p     |
-|--------------|---------|----------|-----------|-------|
-| seedling 6d  | 5       | 0.280    | 0.599     | 0.010 |
-| silique 47d  | 7       | 0.286    | 0.570     | 0.010 |
-| rosette 21d  | 4       | 0.313    | 0.625     | 0.032 |
-| rosette 30d  | 5       | 0.360    | 0.603     | 0.045 |
-| seed 125d    | 9       | 0.378    | 0.556     | 0.086 |
-| seed 0d      | 5       | 0.450    | 0.597     | 0.116 |
-| seedling 12d | 4       | 0.438    | 0.628     | 0.118 |
-| flower 42d   | 7       | 0.543    | 0.571     | 0.411 |
-| stem 37d     | 7       | 0.633    | 0.573     | 0.856 |
-| seedling 3d  | 6       | 0.700    | 0.582     | 0.895 |
+| Context      | Columns | Observed | Null mean | p     | BH q  |
+|--------------|---------|----------|-----------|-------|-------|
+| silique 47d  | 7       | 0.286    | 0.571     | 0.009 | 0.095 |
+| seedling 6d  | 5       | 0.280    | 0.604     | 0.020 | 0.100 |
+| rosette 30d  | 5       | 0.320    | 0.601     | 0.030 | 0.100 |
+| seed 125d    | 9       | 0.389    | 0.558     | 0.077 | 0.155 |
+| rosette 21d  | 4       | 0.375    | 0.625     | 0.077 | 0.155 |
+| seed 0d      | 5       | 0.450    | 0.602     | 0.103 | 0.172 |
+| seedling 12d | 4       | 0.438    | 0.628     | 0.123 | 0.176 |
+| flower 42d   | 7       | 0.543    | 0.570     | 0.413 | 0.517 |
+| seedling 3d  | 6       | 0.667    | 0.583     | 0.820 | 0.904 |
+| stem 37d     | 7       | 0.653    | 0.570     | 0.904 | 0.904 |
 
-Seven of ten contexts look better than shuffled labels; stem and seedling 3d look worse than random; flower is at chance. No single context survives multiple-testing correction, and contexts with 4-7 columns have little power. - Flower: cluster 8 (labeled Pollen, 410 nuclei) carries the tapetum signal (8 tapetum genes detected in 21% of nuclei); the Tapetum-labeled clusters 5 and 11 are at background (1.9% and 1.4%). The Pollen set peaks in the Tapetum column and the Tapetum set in the Pollen column. Consistent with exchanged names, inferred from 8 genes plus a 4-gene Pollen set, and not yet confirmed. - Other reciprocal or shifted patterns from the marker scores: seed 125 d Phloem and Vascular exchange; seedling 3d Trichoblast set peaks in the Phloem column and the Phloem set in the Vascular column; stem Xylem set peaks in Phloem, Phloem in Trichome, Trichome in Xylem (a three-way rotation). - Cluster-level audit (133 mismatching clusters listed, but the table was pre-filtered to mismatches, so rates could not be computed). Most listed mismatches are within-family and expected (Stele to Xylem or Phloem, Epidermis to Trichoblast or Trichome, Guard to Epidermis). The strongest cross-family rows include seed 125d cluster 10 (Mesophyll, 2904 nuclei) scoring Trichoblast (z = 2.64), seedling 3d cluster 5 (Phloem) scoring Trichoblast (1.52), and stem cluster 9 (Trichome) scoring Phloem (1.35). - Four of the five cell types highlighted in the grant (Trichome, Xylem, Cambium, Trichoblast) come from stem 37d and seedling 3d, the contexts with the weakest support.
+Seven of ten contexts look better than shuffled labels. Stem and seedling 3d look worse than random, and flower is at chance. No context survives correction for 10 tests (smallest q = 0.095), and contexts with 4 to 7 columns have little power.
 
+- **Label swaps** (consistency only, since they were read off the same scores):
+  - Flower Pollen and Tapetum: exchanging the names moves both to rank 1, from 3 and 6.
+  - Stem: the three-way rotation (Phloem to Xylem, Trichome to Phloem, Xylem to Trichome) moves all three to rank 1, from 4, 5 and 2.
+  - Seed 125d Phloem and Vascular: this swap no longer helps. Vascular is already rank 1 and Phloem stays rank 2, so the earlier "exchange" note does not hold in this run.
+- **Raw-object checks** (section B; from an earlier run, not rerun since; set `run_raw_object_checks <- TRUE` to refresh):
+  - Flower: cluster 8 (labeled Pollen, 410 nuclei) carries the tapetum signal (8 tapetum genes detected in 21% of nuclei). The Tapetum-labeled clusters 5 and 11 sit at background (1.9% and 1.4%).
+  - Cluster audit, strongest cross-family mismatches: seed 125d cluster 10 (Mesophyll, 2,904 nuclei) scoring Trichoblast (z = 2.64), seedling 3d cluster 5 (Phloem) scoring Trichoblast (1.52), and stem cluster 9 (Trichome) scoring Phloem (1.35).
+- **Grant cell types.** Four of the five cell types highlighted in the grant (Trichome, Xylem, Cambium, Trichoblast) come from stem 37d and seedling 3d, the contexts with the weakest support.
 
 ```{r scoreable_labels}
 table(unique(column_label) %in% rownames(marker_scores_by_set))
 setdiff(unique(column_label), rownames(marker_scores_by_set))   # labels with no scoreable set
-# 18 of 23 labels have a scoreable set; Developing ovule, Dividing, Embryo radicle, Embryo/abaxial leaf primordia and
-# Silique seed have none and are silently excluded from the tests below.
+# 20 of 23 labels have a scoreable set; Developing ovule, Embryo/abaxial leaf primordia and Silique seed have none
+# and are silently excluded from the tests below.
 ```
 
 ## QC: known-marker heatmaps (literature genes)
 
 **Question.** Do a few well-known marker genes peak in the expected cell types?
 
-**Result so far.** Does not align with expectations: SUC2 should be phloem-only but appears in trichome; FAMA is in guard cells as expected but also in tapetum. Some of this could be organ-level aggregation. MIOX1 restricted to silique aligns well with the paper. Note that several of these genes (XCP2, UMAMIT11, LHB1B1) are not in Supplementary Table 1, and SUC2/FAMA/IRX3/EXPA7 are listed under different or organ-specific cell types there.
+**Result (earlier run; re-read the heatmap below before relying on this).** Does not align with expectations: SUC2 should be phloem-only but appears in trichome; FAMA is in guard cells as expected but also in tapetum. Some of this could be organ-level aggregation. MIOX1 restricted to silique aligns well with the paper. Note that several of these genes (XCP2, UMAMIT11, LHB1B1) are not in Supplementary Table 1, and SUC2/FAMA/IRX3/EXPA7 are listed under different or organ-specific cell types there.
 
 ```{r qc_known_marker_heatmap}
 known_markers <- c(MIOX1 = "AT1G14520",     # silique
@@ -120,13 +131,15 @@ c(dropped_by_current_rule = length(genes_with_duplicate_rows),
   dropped_only_by_merging = length(setdiff(genes_with_duplicate_rows, genes_with_distinct_labels)))
 ```
 
+**Result (10 Nov 2026).** 351 genes are dropped, all of them genuinely assigned to more than one label; none are dropped only because of the label merges. No deduplication is needed.
+
 # A. Do the marker sets rank the labeled column first, within each context?
 
 ## QC: rank of the own marker set per context
 
 **Question.** Within each organ\|stage, does the column carrying a label score highest on that label's marker set? Rank 1 means yes. Compare the hit rate with the chance baseline (the sum of 1 / n_columns over rows), not with zero.
 
-**Result so far.** About 11 of 43 (set, context) rows are rank 1 against about 7.6 expected by chance; about 25 of 43 are within the top 2, roughly 30-40% expected by chance.
+**Result (10 Nov 2026).** 17 of 52 (set, context) rows are rank 1 (0.33), against 9.0 expected by chance (0.17). 32 of 52 (0.62) are within the top 2.
 
 ```{r qc_rank_of_own_marker_set}
 build_rank_table <- function(marker_scores, marker_genes_detected, column_metadata_kept, minimum_columns = 3) {
@@ -162,7 +175,7 @@ subset(rank_table, rank_of_own > 1)                   # where the labeled column
 
 **Question.** What do the scores look like: sets (rows) by atlas columns grouped by context? A good labeling shows each set lighting up in the column carrying its name.
 
-**Result so far.** No strong diagonal anywhere; most cells are pale (\|z\| \< 0.5). The strongest signals are off-diagonal: flower Pollen and Tapetum, seed 125d Phloem/Vascular/Xylem, and stem columns.
+**Result (earlier run; re-read the heatmap below before relying on this).** No strong diagonal anywhere; most cells are pale (\|z\| \< 0.5). The strongest signals are off-diagonal: flower Pollen and Tapetum, seed 125d Phloem/Vascular/Xylem, and stem columns.
 
 ```{r qc_marker_score_heatmap, fig.width=15, fig.height=8}
 column_order <- order(column_metadata_kept$context, column_metadata_kept$celltype)
@@ -178,7 +191,7 @@ pheatmap(marker_scores_by_set[, column_order], annotation_col = heatmap_annotati
 
 **Question.** Shuffle labels within each context and compare the mean normalized rank of the own set (lower is better) with the observed value. The null mean is above 0.5 because rank / n averages (n + 1) / (2n) for a random column.
 
-**Result so far.** Observed 0.445 vs null 0.587, p \< 1e-4: labels are not random, but 0.445 is far from the near-1/n expected for perfect labels. Within-family confusion, small sets and leaf/root-derived markers all raise the rank even when labels are right, so this is not an error rate. The test pools all contexts, so a few good contexts can carry it.
+**Result (10 Nov 2026).** Observed 0.450 vs null 0.587, p = 2e-4: labels are not random, but 0.450 is far from the near-1/n expected for perfect labels. Within-family confusion, small sets and leaf/root-derived markers all raise the rank even when labels are right, so this is not an error rate. The test pools all contexts, so a few good contexts can carry it.
 
 ```{r qc_permutation_test_pooled}
 mean_normalized_rank_of_own_set <- function(score_matrix_by_set, context_vector, label_vector, permute_labels = FALSE) {
@@ -208,7 +221,7 @@ c(observed = observed_rank, null_mean = mean(null_ranks),
 
 ## QC: permutation test per context
 
-**Result so far.** See the table at the top of Part 6. Per-context p-values are coarse (4 columns allow only 24 label permutations) and none survive correction for 10 tests, so treat them as descriptive.
+**Result (10 Nov 2026).** See the table at the top of this file (smallest BH q = 0.095). Per-context p-values are coarse (4 columns allow only 24 label permutations) and none survive correction for 10 tests, so treat them as descriptive.
 
 ```{r qc_permutation_test_per_context}
 per_context_results <- do.call(rbind, lapply(unique(column_context), function(context_name) {
@@ -230,7 +243,9 @@ p.adjust(per_context_results$p_value, method = "BH")   # multiple-testing adjust
 
 ## QC: pooled test excluding the suspect contexts
 
-**Question.** If the problem is confined to flower, stem and seedling 3d, the remaining contexts should show a similar or stronger effect than the pooled 0.445. Rerun with seed 125d added to the exclusion list as a sensitivity check.
+**Question.** If the problem is confined to flower, stem and seedling 3d, the remaining contexts should show a similar or stronger effect than the pooled 0.450.
+
+**Result (10 Nov 2026).** Stronger: 0.356 vs null 0.593 (p = 1e-4), consistent with the problem being concentrated in those three contexts. Rerun with seed 125d added to the exclusion list as a sensitivity check.
 
 ```{r qc_permutation_test_without_suspect_contexts}
 suspect_contexts <- c("flower|42d", "stem|37d", "seedling|3d")   # add "seed|125d" for a sensitivity check
@@ -315,7 +330,7 @@ compare_label_swap("stem|37d",    c(Phloem = "Xylem", Trichome = "Phloem", Xylem
 
 **Question.** Does each cluster carry exactly one label, and which clusters carry the tapetum signal?
 
-**Result so far.** Each cluster carries exactly one label. Cluster 8 (Pollen, 410 nuclei) carries the tapetum signal (21% detection of 8 tapetum genes; next highest is cluster 7 at 7.6%). Tapetum-labeled clusters 5 (686 nuclei) and 11 (52 nuclei) sit at 1.9% and 1.4%, as low as Vascular (1.2%) or Epidermis (2.9%). Confirm by differential expression and against the authors' Supplementary Table 2 before relabeling.
+**Result (earlier run; raw objects not rerun since).** Each cluster carries exactly one label. Cluster 8 (Pollen, 410 nuclei) carries the tapetum signal (21% detection of 8 tapetum genes; next highest is cluster 7 at 7.6%). Tapetum-labeled clusters 5 (686 nuclei) and 11 (52 nuclei) sit at 1.9% and 1.4%, as low as Vascular (1.2%) or Epidermis (2.9%). Confirm by differential expression and against the authors' Supplementary Table 2 before relabeling.
 
 ```{r qc_flower_cluster_label_table, eval=run_raw_object_checks}
 tapetum_marker_genes <- c("AT1G01280", "AT1G02050", "AT1G62940", "AT1G69500",
@@ -347,7 +362,7 @@ round(zscores_within_context[tapetum_genes_in_atlas, column_context == "flower|4
 
 **Question.** For a given file, in which labels are each marker set's genes detected most often? (Detection rate is the average fraction of nuclei with at least one count, over the set's genes.)
 
-**Result so far.** Stem and seedling 3d show the same kind of mismatch as flower; stem sets Phloem, Xylem, Cambium and Guard were checked.
+**Result (earlier run; raw objects not rerun since).** Stem and seedling 3d show the same kind of mismatch as flower; stem sets Phloem, Xylem, Cambium and Guard were checked.
 
 ```{r qc_marker_detection_by_label_raw_object, eval=run_raw_object_checks}
 detection_rate_by_label <- function(file_path, set_names, marker_sets) {
