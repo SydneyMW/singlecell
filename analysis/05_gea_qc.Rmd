@@ -1,0 +1,144 @@
+---
+title: "05 GEA QC: scan calibration, LD blocks, plots and sites"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+**Reads:** `data/intermediate/grene/gea_calibrated.rds` and `analysed_samples.rds` (script 05).
+**Writes:** figures only, as `figures/05_<chunk>-N.png`.
+
+z_i = sign(beta_i) Phi^-1(1 - p_i / 2); lambda = median(z^2) / qchisq(0.5, 1); z_cal = z / sqrt(lambda). Calibration is a uniform rescale, so the percentile-based Stage A and the Stage B ranking are unaffected by it.
+
+```{r setup, include=FALSE}
+source(here::here("config.R"))
+setup_rmd("05")
+require_inputs(paths$gea_calibrated, paths$analysed_samples)
+gea_results      <- readRDS(paths$gea_calibrated)
+gea              <- gea_results$gea
+inflation_factor <- gea_results$inflation_factor
+block_summary    <- gea_results$block_summary
+analysed_samples <- readRDS(paths$analysed_samples)
+generation_colors <- c("1" = "#2a78d6", "2" = "#eb6834", "3" = "#1baf7a")   # slots 1-3 of a palette validated for scatter use
+line_ink <- "#52514e"; grid_ink <- "#e3e2de"
+```
+
+# Calibration and LD blocks
+
+```{r calibration_summary}
+c(snps = nrow(gea), inflation_factor = inflation_factor,
+  significant_raw        = sum(gea$p_value      <= 0.05 / nrow(gea), na.rm = TRUE),
+  significant_calibrated = sum(gea$p_calibrated <= 0.05 / nrow(gea), na.rm = TRUE))
+```
+
+P-value histogram (uniform plus a spike near 0 is healthy) and a QQ plot of calibrated z^2:
+
+```{r p_value_histogram_and_qq, fig.width=10, fig.height=4.5}
+set.seed(1)
+plotted_snps <- sample(nrow(gea), min(1e5, nrow(gea)))
+par(mfrow = c(1, 2))
+hist(gea$p_value, breaks = 50, main = "Raw LFMM p-values", xlab = "p")
+qqplot(qchisq(ppoints(length(plotted_snps)), df = 1), gea$z_calibrated[plotted_snps]^2,
+       pch = ".", xlab = "expected chi-square (1 df)", ylab = "observed z^2 (calibrated)")
+abline(0, 1)
+par(mfrow = c(1, 1))
+```
+
+LD blocks are the independent unit: how many, how large, and what significance threshold they imply.
+
+```{r ld_blocks}
+number_of_blocks <- nrow(block_summary)
+summary(block_summary$n_snps)
+summary(block_summary$span_bp)
+c(blocks = number_of_blocks, threshold_per_snp = 0.05 / nrow(gea), threshold_per_block = 0.05 / number_of_blocks)
+```
+
+# Is the inflation genome-wide or regional?
+
+Open item: the chr5 11-12 Mb bin (lambda about 8.5) has not been inspected.
+
+```{r lambda_by_chromosome}
+lambda_by_chromosome <- gea[, .(lambda = median(z_raw^2, na.rm = TRUE) / qchisq(0.5, 1)), by = chromosome][order(chromosome)]
+dotchart(lambda_by_chromosome$lambda, labels = paste0("chr", lambda_by_chromosome$chromosome),
+         pch = 16, color = generation_colors[["1"]], xlim = c(0, max(lambda_by_chromosome$lambda, inflation_factor) * 1.15),
+         xlab = "lambda (median z^2 / 0.455)", main = "Inflation by chromosome")
+abline(v = 1, col = grid_ink, lwd = 2)
+abline(v = inflation_factor, col = line_ink, lty = 2)
+legend("bottomright", legend = c("genome-wide lambda", "lambda = 1 (no inflation)"),
+       lty = c(2, 1), lwd = c(1, 2), col = c(line_ink, grid_ink), bty = "n")
+```
+
+```{r lambda_1mb_bins, fig.width=10, fig.height=9}
+gea[, bin_start_mb := position %/% 1e6]
+bin_lambda <- gea[, .(lambda = median(z_raw^2, na.rm = TRUE) / qchisq(0.5, 1), snps = .N),
+                  by = .(chromosome, bin_start_mb)][snps >= 200]
+chromosome_ids <- sort(unique(bin_lambda$chromosome))
+par(mfrow = c(length(chromosome_ids), 1), mar = c(2.2, 4, 1.2, 1), oma = c(2, 0, 2, 0))
+for (chromosome_id in chromosome_ids) {
+  chromosome_bins <- bin_lambda[chromosome == chromosome_id]
+  plot(chromosome_bins$bin_start_mb + 0.5, chromosome_bins$lambda, type = "o", pch = 16, cex = 0.6, lwd = 1,
+       col = generation_colors[["1"]], ylim = c(0, max(bin_lambda$lambda)), las = 1,
+       ylab = paste0("chr", chromosome_id), xlab = "")
+  abline(h = 1, col = grid_ink, lwd = 2)
+  abline(h = inflation_factor, col = line_ink, lty = 2)
+}
+mtext("position (Mb)", side = 1, outer = TRUE, line = 0.5)
+mtext("Lambda in 1 Mb bins (dashed = genome-wide, grey = no inflation)", side = 3, outer = TRUE, font = 2)
+par(mfrow = c(1, 1), mar = c(5, 4, 4, 2) + 0.1, oma = c(0, 0, 0, 0))
+```
+
+# Which years, generations and sites are in the scan?
+
+The sequenced samples in the GrENE-net tables are generations 1 to 3 (sampled 2018 to 2020), not the full five years. Taking each plot's last sequenced generation gives the 355 samples (31 sites), if the count matches. Because plots end at different generations, the change in allele frequency covers 1, 2 or 3 generations depending on the plot. BIO1 is a site value, so it is constant across a site's plots and the effective sample size is closer to the number of sites.
+
+```{r plots_generations_sites}
+nrow(analysed_samples)                               # expect 355
+table(analysed_samples$generation)                   # generations of change from the founders
+table(analysed_samples$generation, analysed_samples$year)
+plots_per_site <- table(analysed_samples$site)
+c(sites = length(plots_per_site), plots = sum(plots_per_site))
+table(plots_per_site)                                # how many sites have 7, 10, 11, 12 plots
+c(plots_without_bio1 = sum(is.na(analysed_samples$bio1)), distinct_bio1_values = length(unique(analysed_samples$bio1)))
+```
+
+# Do plots that stopped early sit at different temperatures?
+
+```{r plots_by_site_and_last_generation, fig.width=8, fig.height=8}
+plots_by_site_generation <- table(analysed_samples$site, analysed_samples$generation)
+site_bio1 <- tapply(analysed_samples$bio1, analysed_samples$site, unique)[rownames(plots_by_site_generation)]
+site_order <- order(site_bio1)
+par(mar = c(4, 9, 3, 1))
+barplot(t(plots_by_site_generation[site_order, , drop = FALSE]), horiz = TRUE, las = 1, cex.names = 0.7,
+        names.arg = sprintf("site %s (%.1f C)", rownames(plots_by_site_generation)[site_order], site_bio1[site_order]),
+        col = generation_colors[colnames(plots_by_site_generation)], border = "white",
+        xlab = "plots", main = "Last generation reached, by site (ordered by BIO1)")
+legend("bottomright", title = "last generation", legend = c("1", "2", "3"), fill = generation_colors, border = "white", bty = "n")
+par(mar = c(5, 4, 4, 2) + 0.1)
+```
+
+```{r bio1_by_last_generation}
+boxplot(bio1 ~ generation, data = analysed_samples, col = adjustcolor(generation_colors, 0.3),
+        border = generation_colors, medcol = line_ink, las = 1, outline = FALSE,
+        xlab = "last generation reached", ylab = "site BIO1 (annual mean temperature, C)")
+stripchart(bio1 ~ generation, data = analysed_samples, vertical = TRUE, method = "jitter", jitter = 0.15,
+           pch = 16, cex = 0.5, col = adjustcolor(generation_colors, 0.7), add = TRUE)
+cor(analysed_samples$bio1, analysed_samples$generation, method = "spearman")
+```
+
+# Which allele does the sign refer to?
+
+The scan file has no allele columns, so this cannot be computed from it. It needs the allele coding of the allele-frequency matrix used in the LFMM run (ask whoever ran it), or the check below.
+
+```{r 8_tracked_allele_check, eval=FALSE}
+# Infer the tracked allele: correlate each SNP's founder frequency in the allele-frequency matrix with the
+# ALT allele frequency among the founders in the 1001 Genomes VCF, across SNPs.
+#   r near +1  -> the matrix tracks the ALT allele
+#   r near -1  -> it tracks the REF allele
+#   weaker and V-shaped -> it tracks the minor allele (frequencies were folded); then orientation needs the VCF
+founder_frequency_matrix <- NULL   # data.frame(snp_id, founder_frequency) from the allele-frequency matrix
+founder_frequency_vcf    <- NULL   # data.frame(snp_id, alt_frequency) among the founders, from the VCF
+# merged <- merge(founder_frequency_matrix, founder_frequency_vcf, by = "snp_id")
+# cor(merged$founder_frequency, merged$alt_frequency)
+# plot(merged$alt_frequency, merged$founder_frequency, pch = ".")
+```

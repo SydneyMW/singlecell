@@ -1,0 +1,484 @@
+---
+title: "04 Label validation with known markers"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+**Reads:** `data/intermediate/labels/marker_scores.rds` (script 04), `data/intermediate/atlas/atlas_normalized.rds` (script 02).
+**Writes:** figures only, as `figures/04_<chunk>-N.png`. The suspect columns decided here are set in `config.R` (`suspect_column_names`).
+
+Chunks that reopen raw Seurat files (section B) run only with `run_raw_object_checks <- TRUE`. Permutation tests use 10,000 (pooled) and 2,000 (per context) shuffles and take a few minutes.
+
+```{r setup, include=FALSE}
+source(here::here("config.R"))
+setup_rmd("04")
+library(pheatmap)
+require_inputs(paths$marker_scores, paths$atlas_normalized)
+marker_results   <- readRDS(paths$marker_scores)
+atlas_normalized <- readRDS(paths$atlas_normalized)
+list2env(marker_results[c("marker_sets", "marker_genes_detected", "zscores_within_context", "marker_scores",
+                          "marker_scores_by_set", "column_context", "column_label")], envir = environment())
+column_metadata_kept     <- with(atlas_normalized, column_metadata[column_metadata$keep, ])
+normalized_pooled_counts <- atlas_normalized$normalized_pooled
+marker_csv_path <- paths$marker_csv
+set.seed(1)
+```
+
+**Summary so far.** The authors' Supplementary Table 1 lists known literature markers per cell type (not derived from this dataset). Two lines of evidence say the atlas labels agree only partially with those markers:
+
+1.  Cell-type pseudobulk heatmaps of a few known genes did not match expectations (SUC2 in trichome, FAMA in tapetum). Several of those genes are not in Table S1, and organ-level aggregation can explain part of this.
+2.  Within each organ\|stage, the column carrying a label does not always score highest on that label's marker set.
+
+Raw-object checks show labels are assigned per cluster (each `seurat_clusters` value carries exactly one `CellType`), so a mismatch means the cluster-to-name mapping inside the deposited object disagrees with the markers; this cannot be created or fixed by the pseudobulk code.
+
+**Results recorded so far**
+
+- Overall permutation test (labels shuffled within each context): mean normalized rank of the own marker set 0.445 vs 0.587 under the null (p \< 1e-4). Labels are not random, but the observed value is far from perfect.
+- Per-context results:
+
+| Context      | Columns | Observed | Null mean | p     |
+|--------------|---------|----------|-----------|-------|
+| seedling 6d  | 5       | 0.280    | 0.599     | 0.010 |
+| silique 47d  | 7       | 0.286    | 0.570     | 0.010 |
+| rosette 21d  | 4       | 0.313    | 0.625     | 0.032 |
+| rosette 30d  | 5       | 0.360    | 0.603     | 0.045 |
+| seed 125d    | 9       | 0.378    | 0.556     | 0.086 |
+| seed 0d      | 5       | 0.450    | 0.597     | 0.116 |
+| seedling 12d | 4       | 0.438    | 0.628     | 0.118 |
+| flower 42d   | 7       | 0.543    | 0.571     | 0.411 |
+| stem 37d     | 7       | 0.633    | 0.573     | 0.856 |
+| seedling 3d  | 6       | 0.700    | 0.582     | 0.895 |
+
+Seven of ten contexts look better than shuffled labels; stem and seedling 3d look worse than random; flower is at chance. No single context survives multiple-testing correction, and contexts with 4-7 columns have little power. - Flower: cluster 8 (labeled Pollen, 410 nuclei) carries the tapetum signal (8 tapetum genes detected in 21% of nuclei); the Tapetum-labeled clusters 5 and 11 are at background (1.9% and 1.4%). The Pollen set peaks in the Tapetum column and the Tapetum set in the Pollen column. Consistent with exchanged names, inferred from 8 genes plus a 4-gene Pollen set, and not yet confirmed. - Other reciprocal or shifted patterns from the marker scores: seed 125 d Phloem and Vascular exchange; seedling 3d Trichoblast set peaks in the Phloem column and the Phloem set in the Vascular column; stem Xylem set peaks in Phloem, Phloem in Trichome, Trichome in Xylem (a three-way rotation). - Cluster-level audit (133 mismatching clusters listed, but the table was pre-filtered to mismatches, so rates could not be computed). Most listed mismatches are within-family and expected (Stele to Xylem or Phloem, Epidermis to Trichoblast or Trichome, Guard to Epidermis). The strongest cross-family rows include seed 125d cluster 10 (Mesophyll, 2904 nuclei) scoring Trichoblast (z = 2.64), seedling 3d cluster 5 (Phloem) scoring Trichoblast (1.52), and stem cluster 9 (Trichome) scoring Phloem (1.35). - Four of the five cell types highlighted in the grant (Trichome, Xylem, Cambium, Trichoblast) come from stem 37d and seedling 3d, the contexts with the weakest support.
+
+
+```{r scoreable_labels}
+table(unique(column_label) %in% rownames(marker_scores_by_set))
+setdiff(unique(column_label), rownames(marker_scores_by_set))   # labels with no scoreable set
+# 18 of 23 labels have a scoreable set; Developing ovule, Dividing, Embryo radicle, Embryo/abaxial leaf primordia and
+# Silique seed have none and are silently excluded from the tests below.
+```
+
+## QC: known-marker heatmaps (literature genes)
+
+**Question.** Do a few well-known marker genes peak in the expected cell types?
+
+**Result so far.** Does not align with expectations: SUC2 should be phloem-only but appears in trichome; FAMA is in guard cells as expected but also in tapetum. Some of this could be organ-level aggregation. MIOX1 restricted to silique aligns well with the paper. Note that several of these genes (XCP2, UMAMIT11, LHB1B1) are not in Supplementary Table 1, and SUC2/FAMA/IRX3/EXPA7 are listed under different or organ-specific cell types there.
+
+```{r qc_known_marker_heatmap}
+known_markers <- c(MIOX1 = "AT1G14520",     # silique
+                   SUC2 = "AT1G22710",      # phloem companion
+                   FAMA = "AT3G24140",      # guard cell
+                   XCP2 = "AT1G20850",      # xylem
+                   IRX3 = "AT5G17420",      # xylem
+                   UMAMIT11 = "AT2G40900",  # procambium
+                   LHB1B1 = "AT2G34430",    # mesophyll
+                   GL1 = "AT3G27920",       # trichome; appears only in the union atlas, very low count
+                   EXPA7 = "AT1G12560")     # root hair; appears only in the union atlas, very low count
+known_markers <- known_markers[known_markers %in% rownames(normalized_pooled_counts)]
+
+pheatmap(log2(normalized_pooled_counts[known_markers, ] + 1), labels_row = names(known_markers), cluster_rows = FALSE)
+```
+
+## QC: genes named in the paper
+
+```{r qc_paper_genes_heatmap}
+paper_genes <- c(MIOX1 = "AT1G14520",   # silique: "high expression ... restricted to the silique dataset and enriched within individual subclusters"
+                 MIOX2 = "AT2G19800",
+                 MIOX4 = "AT4G26260",
+                 MIOX5 = "AT5G56640",   # MIOX2/4/5 "all enriched for distinct and separate cell types within siliques"
+                 SUC2 = "AT1G22710",    # phloem
+                 FAMA = "AT3G24140")    # guard cell
+paper_genes <- paper_genes[paper_genes %in% rownames(normalized_pooled_counts)]
+
+pheatmap(log2(normalized_pooled_counts[paper_genes, ] + 1), labels_row = names(paper_genes), cluster_rows = FALSE)
+```
+
+## QC: genes dropped from marker sets by label merging
+
+**Question.** How many Table S1 genes were dropped only because two rows merged into one label (for example Dividing and Embryo radicle into Meristematic, or Phloem parenchyma into Phloem)? If it is more than a handful, deduplicate with `dplyr::distinct(gene, atlas_label)` before the "exactly one label" step and rerun the tests below.
+
+```{r qc_marker_genes_dropped_by_merging}
+raw_marker_table <- read.csv(marker_csv_path, stringsAsFactors = FALSE)
+raw_marker_table <- raw_marker_table[grepl("^AT[1-5CM]G[0-9]{5}$", raw_marker_table$gene), ]
+merged_labels <- dplyr::case_when(
+  raw_marker_table$atlas_label == "Young_silique"     ~ "Young silique",
+  raw_marker_table$atlas_label == "Mature_silique"    ~ "Mature silique",
+  raw_marker_table$atlas_label == "Phloem parenchyma" ~ "Phloem",
+  #raw_marker_table$atlas_label == "Dividing"          ~ "Meristematic",
+  raw_marker_table$atlas_label == "Root stele"        ~ "Stele",
+  #raw_marker_table$atlas_label == "Embryo radicle"    ~ "Meristematic",
+  TRUE ~ raw_marker_table$atlas_label)
+merged_table <- data.frame(gene = raw_marker_table$gene, label = merged_labels)
+
+genes_with_duplicate_rows  <- names(which(table(merged_table$gene) > 1))
+genes_with_distinct_labels <- names(which(tapply(merged_table$label, merged_table$gene, function(x) length(unique(x))) > 1))
+c(dropped_by_current_rule = length(genes_with_duplicate_rows),
+  truly_multi_label       = length(genes_with_distinct_labels),
+  dropped_only_by_merging = length(setdiff(genes_with_duplicate_rows, genes_with_distinct_labels)))
+```
+
+# A. Do the marker sets rank the labeled column first, within each context?
+
+## QC: rank of the own marker set per context
+
+**Question.** Within each organ\|stage, does the column carrying a label score highest on that label's marker set? Rank 1 means yes. Compare the hit rate with the chance baseline (the sum of 1 / n_columns over rows), not with zero.
+
+**Result so far.** About 11 of 43 (set, context) rows are rank 1 against about 7.6 expected by chance; about 25 of 43 are within the top 2, roughly 30-40% expected by chance.
+
+```{r qc_rank_of_own_marker_set}
+build_rank_table <- function(marker_scores, marker_genes_detected, column_metadata_kept, minimum_columns = 3) {
+  do.call(rbind, lapply(names(marker_genes_detected), function(set_name) {
+    if (marker_genes_detected[[set_name]] < 3) return(NULL)
+    do.call(rbind, lapply(split(seq_len(nrow(marker_scores)), column_metadata_kept$context), function(row_indices) {
+      if (length(row_indices) < minimum_columns || !set_name %in% column_metadata_kept$celltype[row_indices]) return(NULL)
+      scores_by_celltype <- setNames(marker_scores[row_indices, set_name], column_metadata_kept$celltype[row_indices])
+      data.frame(set = set_name,
+                 context = column_metadata_kept$context[row_indices[1]],
+                 n_genes = marker_genes_detected[[set_name]],
+                 rank_of_own = rank(-scores_by_celltype, ties.method = "min")[[set_name]],
+                 n_columns = length(row_indices),
+                 winner = names(which.max(scores_by_celltype)),   # column that scores highest on this set
+                 own_z = round(scores_by_celltype[[set_name]], 2),
+                 winner_z = round(max(scores_by_celltype), 2))
+    }))
+  }))
+}
+
+rank_table <- build_rank_table(marker_scores, marker_genes_detected, column_metadata_kept)
+rank_table                                            # rank 1 = own column is the top scorer
+
+c(hit_rate = mean(rank_table$rank_of_own == 1),
+  chance_hit_rate = mean(1 / rank_table$n_columns),
+  top_two_rate = mean(rank_table$rank_of_own <= 2))
+tapply(rank_table$rank_of_own == 1, rank_table$set, mean)   # by set
+
+subset(rank_table, rank_of_own > 1)                   # where the labeled column is not the winner
+```
+
+## QC: marker-set score heatmap
+
+**Question.** What do the scores look like: sets (rows) by atlas columns grouped by context? A good labeling shows each set lighting up in the column carrying its name.
+
+**Result so far.** No strong diagonal anywhere; most cells are pale (\|z\| \< 0.5). The strongest signals are off-diagonal: flower Pollen and Tapetum, seed 125d Phloem/Vascular/Xylem, and stem columns.
+
+```{r qc_marker_score_heatmap, fig.width=15, fig.height=8}
+column_order <- order(column_metadata_kept$context, column_metadata_kept$celltype)
+heatmap_annotation <- data.frame(context = column_metadata_kept$context,
+                                 celltype = column_metadata_kept$celltype,
+                                 row.names = colnames(zscores_within_context))
+pheatmap(marker_scores_by_set[, column_order], annotation_col = heatmap_annotation[column_order, ],
+         cluster_rows = FALSE, cluster_cols = FALSE, show_colnames = FALSE,
+         gaps_col = cumsum(table(column_metadata_kept$context[column_order])))
+```
+
+## QC: permutation test (are labels better than random?)
+
+**Question.** Shuffle labels within each context and compare the mean normalized rank of the own set (lower is better) with the observed value. The null mean is above 0.5 because rank / n averages (n + 1) / (2n) for a random column.
+
+**Result so far.** Observed 0.445 vs null 0.587, p \< 1e-4: labels are not random, but 0.445 is far from the near-1/n expected for perfect labels. Within-family confusion, small sets and leaf/root-derived markers all raise the rank even when labels are right, so this is not an error rate. The test pools all contexts, so a few good contexts can carry it.
+
+```{r qc_permutation_test_pooled}
+mean_normalized_rank_of_own_set <- function(score_matrix_by_set, context_vector, label_vector, permute_labels = FALSE) {
+  normalized_ranks <- numeric(0)
+  for (context_name in unique(context_vector)) {
+    column_indices <- which(context_vector == context_name)
+    labels_in_context <- if (permute_labels) sample(label_vector[column_indices]) else label_vector[column_indices]
+    for (j in seq_along(column_indices)) {
+      set_name <- labels_in_context[j]
+      if (!set_name %in% rownames(score_matrix_by_set)) next
+      set_scores <- score_matrix_by_set[set_name, column_indices]
+      if (is.na(set_scores[j])) next
+      normalized_ranks <- c(normalized_ranks,
+                            rank(-set_scores, ties.method = "min", na.last = "keep")[j] / sum(!is.na(set_scores)))
+    }
+  }
+  stopifnot(length(normalized_ranks) > 0)
+  mean(normalized_ranks)
+}
+
+observed_rank <- mean_normalized_rank_of_own_set(marker_scores_by_set, column_context, column_label)
+null_ranks <- replicate(10000, mean_normalized_rank_of_own_set(marker_scores_by_set, column_context, column_label,
+                                                               permute_labels = TRUE))
+c(observed = observed_rank, null_mean = mean(null_ranks),
+  p_value = (1 + sum(null_ranks <= observed_rank)) / (1 + length(null_ranks)))
+```
+
+## QC: permutation test per context
+
+**Result so far.** See the table at the top of Part 6. Per-context p-values are coarse (4 columns allow only 24 label permutations) and none survive correction for 10 tests, so treat them as descriptive.
+
+```{r qc_permutation_test_per_context}
+per_context_results <- do.call(rbind, lapply(unique(column_context), function(context_name) {
+  column_indices <- which(column_context == context_name)
+  observed <- tryCatch(mean_normalized_rank_of_own_set(marker_scores_by_set[, column_indices, drop = FALSE],
+                                                       column_context[column_indices], column_label[column_indices]),
+                       error = function(e) NA)
+  null_values <- replicate(2000, tryCatch(
+    mean_normalized_rank_of_own_set(marker_scores_by_set[, column_indices, drop = FALSE],
+                                    column_context[column_indices], column_label[column_indices], permute_labels = TRUE),
+    error = function(e) NA))
+  data.frame(context = context_name, n_columns = length(column_indices), observed = observed,
+             null_mean = mean(null_values, na.rm = TRUE),
+             p_value = (1 + sum(null_values <= observed, na.rm = TRUE)) / (1 + sum(!is.na(null_values))))
+}))
+per_context_results[order(per_context_results$p_value), ]
+p.adjust(per_context_results$p_value, method = "BH")   # multiple-testing adjusted
+```
+
+## QC: pooled test excluding the suspect contexts
+
+**Question.** If the problem is confined to flower, stem and seedling 3d, the remaining contexts should show a similar or stronger effect than the pooled 0.445. Rerun with seed 125d added to the exclusion list as a sensitivity check.
+
+```{r qc_permutation_test_without_suspect_contexts}
+suspect_contexts <- c("flower|42d", "stem|37d", "seedling|3d")   # add "seed|125d" for a sensitivity check
+columns_in_trusted_contexts <- !column_context %in% suspect_contexts
+
+observed_rank_trusted <- mean_normalized_rank_of_own_set(marker_scores_by_set[, columns_in_trusted_contexts],
+                                                         column_context[columns_in_trusted_contexts],
+                                                         column_label[columns_in_trusted_contexts])
+null_ranks_trusted <- replicate(10000, mean_normalized_rank_of_own_set(
+  marker_scores_by_set[, columns_in_trusted_contexts], column_context[columns_in_trusted_contexts],
+  column_label[columns_in_trusted_contexts], permute_labels = TRUE))
+c(observed = observed_rank_trusted, null_mean = mean(null_ranks_trusted),
+  p_value = (1 + sum(null_ranks_trusted <= observed_rank_trusted)) / (1 + length(null_ranks_trusted)))
+```
+
+## QC: best-fitting label assignment per context (suggested; hypothesis generator)
+
+**Question.** Which one-to-one assignment of labels to columns best fits the marker sets within each context? Columns whose best-fit label differs from their own are the candidates for swaps or rotations. The optimal assignment always fits at least as well as the current one, so judge the size of the gain and confirm any candidate with independent evidence (differential expression, the authors' Supplementary Table 2 and portal) before relabeling.
+
+```{r qc_best_label_assignment, eval=FALSE}
+# install.packages("clue")
+best_label_assignment <- function(context_name) {
+  column_indices <- which(column_context == context_name)
+  labels_with_sets <- column_label[column_indices] %in% rownames(marker_scores_by_set)
+  column_indices <- column_indices[labels_with_sets]
+  labels_in_context <- column_label[column_indices]
+
+  score_matrix <- t(marker_scores_by_set[labels_in_context, column_indices, drop = FALSE])   # rows = columns, cols = candidate labels
+  score_matrix[is.na(score_matrix)] <- min(score_matrix, na.rm = TRUE)
+  assignment <- as.integer(clue::solve_LSAP(score_matrix, maximum = TRUE))
+
+  data.frame(context = context_name,
+             column_label = labels_in_context,
+             best_fit_label = labels_in_context[assignment],
+             own_z = score_matrix[cbind(seq_along(labels_in_context), seq_along(labels_in_context))],
+             best_fit_z = score_matrix[cbind(seq_along(labels_in_context), assignment)])
+}
+best_assignments <- do.call(rbind, lapply(unique(column_context), best_label_assignment))
+subset(best_assignments, column_label != best_fit_label)
+```
+
+## QC: do proposed label swaps improve the own-set rank?
+
+**Question.** For the swaps suggested by the marker scores, how do the ranks change under the swapped labels? This is circular on its own (the swaps were read off the same scores), so it only measures consistency; the evidence comes from the independent checks below (raw-object detection, differential expression, authors' tables).
+
+```{r qc_label_swap_hypotheses}
+rank_of_own_set <- function(score_matrix_by_set, column_indices, labels) {
+  sapply(seq_along(column_indices), function(j) {
+    set_name <- labels[j]
+    if (!set_name %in% rownames(score_matrix_by_set)) return(NA_integer_)
+    set_scores <- score_matrix_by_set[set_name, column_indices]
+    if (is.na(set_scores[j])) return(NA_integer_)
+    as.integer(rank(-set_scores, ties.method = "min", na.last = "keep")[j])
+  })
+}
+
+compare_label_swap <- function(context_name, relabel) {
+  # relabel: named vector, original label -> new label. Must be a permutation of existing labels.
+  stopifnot(setequal(names(relabel), unname(relabel)))
+  column_indices <- which(column_context == context_name)
+  original_labels <- column_label[column_indices]
+  swapped_labels <- original_labels
+  is_relabeled <- original_labels %in% names(relabel)
+  swapped_labels[is_relabeled] <- unname(relabel[original_labels[is_relabeled]])
+
+  data.frame(context = context_name,
+             column_label = original_labels,
+             new_label = swapped_labels,
+             rank_original = rank_of_own_set(marker_scores_by_set, column_indices, original_labels),
+             rank_swapped  = rank_of_own_set(marker_scores_by_set, column_indices, swapped_labels),
+             n_columns = length(column_indices))
+}
+
+compare_label_swap("flower|42d",  c(Pollen = "Tapetum", Tapetum = "Pollen"))
+compare_label_swap("seed|125d",   c(Phloem = "Vascular", Vascular = "Phloem"))
+compare_label_swap("stem|37d",    c(Phloem = "Xylem", Trichome = "Phloem", Xylem = "Trichome"))   # three-way rotation
+```
+
+# B. Raw-object checks of the deposited labels
+
+## QC: flower cluster-to-label mapping and tapetum gene detection
+
+**Question.** Does each cluster carry exactly one label, and which clusters carry the tapetum signal?
+
+**Result so far.** Each cluster carries exactly one label. Cluster 8 (Pollen, 410 nuclei) carries the tapetum signal (21% detection of 8 tapetum genes; next highest is cluster 7 at 7.6%). Tapetum-labeled clusters 5 (686 nuclei) and 11 (52 nuclei) sit at 1.9% and 1.4%, as low as Vascular (1.2%) or Epidermis (2.9%). Confirm by differential expression and against the authors' Supplementary Table 2 before relabeling.
+
+```{r qc_flower_cluster_label_table, eval=run_raw_object_checks}
+tapetum_marker_genes <- c("AT1G01280", "AT1G02050", "AT1G62940", "AT1G69500",
+                          "AT2G16910", "AT3G11980", "AT4G34850", "AT4G35420")
+
+loaded_flower <- read_seurat_counts(file.path(dir_atlas_raw, "GSE226097_flower_250805.rds"))
+flower_clusters <- loaded_flower$seurat_object$seurat_clusters
+table(flower_clusters, loaded_flower$seurat_object$CellType)      # does each cluster carry exactly one label?
+
+tapetum_genes_present <- intersect(tapetum_marker_genes, rownames(loaded_flower$counts))
+tapetum_detection_by_cluster <- sapply(split(seq_len(ncol(loaded_flower$counts)), flower_clusters), function(cell_indices) {
+  mean(Matrix::rowMeans(loaded_flower$counts[tapetum_genes_present, cell_indices, drop = FALSE] > 0))
+})
+label_by_cluster <- tapply(as.character(loaded_flower$seurat_object$CellType), flower_clusters,
+                           function(x) names(which.max(table(x))))
+flower_cluster_summary <- data.frame(cluster = names(tapetum_detection_by_cluster),
+                                     label = label_by_cluster[names(tapetum_detection_by_cluster)],
+                                     tapetum_detection = round(tapetum_detection_by_cluster, 3),
+                                     n_cells = as.integer(table(flower_clusters)[names(tapetum_detection_by_cluster)]))
+flower_cluster_summary[order(as.numeric(flower_cluster_summary$cluster)), ]
+rm(loaded_flower); gc()
+
+# Within-context z of the tapetum genes in the flower atlas columns
+tapetum_genes_in_atlas <- intersect(marker_sets[["Tapetum"]], rownames(zscores_within_context))
+round(zscores_within_context[tapetum_genes_in_atlas, column_context == "flower|42d"], 1)
+```
+
+## QC: marker-set detection by label in a raw object
+
+**Question.** For a given file, in which labels are each marker set's genes detected most often? (Detection rate is the average fraction of nuclei with at least one count, over the set's genes.)
+
+**Result so far.** Stem and seedling 3d show the same kind of mismatch as flower; stem sets Phloem, Xylem, Cambium and Guard were checked.
+
+```{r qc_marker_detection_by_label_raw_object, eval=run_raw_object_checks}
+detection_rate_by_label <- function(file_path, set_names, marker_sets) {
+  loaded <- read_seurat_counts(file_path)
+  stopifnot(identical(rownames(loaded$seurat_object@meta.data), colnames(loaded$counts)))
+  raw_labels <- trimws(as.character(loaded$seurat_object@meta.data[[LABEL_COLUMN]]))
+  detection <- lapply(setNames(set_names, set_names), function(set_name) {
+    genes <- intersect(marker_sets[[set_name]], rownames(loaded$counts))
+    rates <- sapply(split(seq_along(raw_labels), raw_labels), function(cell_indices) {
+      mean(Matrix::rowMeans(loaded$counts[genes, cell_indices, drop = FALSE] > 0))
+    })
+    sort(round(rates, 3), decreasing = TRUE)
+  })
+  rm(loaded); gc()
+  detection
+}
+detection_rate_by_label(file.path(dir_atlas_raw, "GSE226097_stem_250805.rds"),
+                        c("Phloem", "Xylem", "Cambium", "Guard"), marker_sets)
+
+# Top three scoring sets for suspect atlas columns
+suspect_columns <- c("stem|37d|Trichome", "stem|37d|Phloem", "stem|37d|Xylem", "stem|37d|Cambium",
+                     "seedling|3d|Trichoblast", "seedling|3d|Phloem", "flower|42d|Tapetum", "flower|42d|Pollen")
+lapply(setNames(suspect_columns, suspect_columns), function(column_name) {
+  round(sort(marker_scores[column_name, ], decreasing = TRUE)[1:3], 2)
+})
+```
+
+## QC: cluster-level audit of every cluster in every file
+
+**Question.** For each cluster, does the best-scoring marker set agree with the deposited label? The audit z-scores pseudobulk of each cluster across clusters within a file and scores every marker set (sets need at least 10 detected genes).
+
+**Why rerun.** The earlier audit table was filtered to mismatches only, so concordance rates could not be computed. This version keeps every cluster, adds a tissue family, and reports agreement rates. Clusters with `own_z = NA` have no testable set and say nothing about label correctness. Several sets come from leaf or root tissue, so a different set winning in the wrong organ is expected.
+
+```{r qc_cluster_audit_all_clusters, eval=run_raw_object_checks}
+audit_clusters <- function(file_path, marker_sets, label_map, minimum_genes = 10) {
+  loaded <- read_seurat_counts(file_path)
+  seurat_object <- loaded$seurat_object
+  cluster_ids <- as.character(seurat_object$seurat_clusters)
+  labels <- trimws(as.character(seurat_object$CellType))
+  is_mapped <- labels %in% names(label_map)
+  labels[is_mapped] <- unname(label_map[labels[is_mapped]])
+
+  cluster_factor <- factor(cluster_ids)
+  indicator <- Matrix::sparseMatrix(i = seq_along(cluster_factor), j = as.integer(cluster_factor), x = 1,
+                                    dims = c(length(cluster_factor), nlevels(cluster_factor)),
+                                    dimnames = list(NULL, levels(cluster_factor)))
+  cluster_counts <- as.matrix(loaded$counts %*% indicator)
+  cluster_log2 <- log2(t(t(cluster_counts) / colSums(cluster_counts)) * 1e6 + 1)
+  cluster_log2 <- cluster_log2[apply(cluster_log2, 1, sd) > 0, , drop = FALSE]
+  cluster_z <- (cluster_log2 - rowMeans(cluster_log2)) / apply(cluster_log2, 1, sd)   # z across clusters
+
+  usable_sets <- marker_sets[sapply(marker_sets, function(genes) length(intersect(genes, rownames(cluster_z)))) >= minimum_genes]
+  cluster_scores <- sapply(usable_sets, function(genes) colMeans(cluster_z[intersect(genes, rownames(cluster_z)), , drop = FALSE]))
+  majority_label <- as.character(tapply(labels, cluster_ids, function(x) names(which.max(table(x))))[rownames(cluster_scores)])
+
+  rm(loaded, seurat_object); gc()
+  data.frame(file = basename(file_path),
+             cluster = rownames(cluster_scores),
+             label = majority_label,
+             n_cells = as.integer(table(cluster_ids)[rownames(cluster_scores)]),
+             best_set = colnames(cluster_scores)[max.col(cluster_scores, ties.method = "first")],
+             best_z = round(apply(cluster_scores, 1, max), 2),
+             own_z = round(cluster_scores[cbind(seq_len(nrow(cluster_scores)), match(majority_label, colnames(cluster_scores)))], 2),
+             stringsAsFactors = FALSE, row.names = NULL)
+}
+
+audit_all <- do.call(rbind, lapply(list_atlas_files(), audit_clusters, marker_sets = marker_sets, label_map = label_map))
+
+# Tissue family, so within-family confusions can be separated from cross-family discordance
+tissue_family <- c(Epidermis = "epidermal", Guard = "epidermal", Trichome = "epidermal", Trichoblast = "epidermal",
+                   Xylem = "vascular", Phloem = "vascular", Cambium = "vascular", Stele = "vascular", Vascular = "vascular",
+                   Mesophyll = "ground",
+                   Meristematic = "meristem", Dividing = "meristem", `Embryo radicle` = "meristem",
+                   `Embryo, abaxial leaf primordia` = "meristem",
+                   `Young silique` = "silique_seed", `Mature silique` = "silique_seed", `Silique seed` = "silique_seed",
+                   `Seed coat` = "silique_seed",
+                   Tapetum = "flower", Pollen = "flower", Anther = "flower", `Male meiocyte` = "flower",
+                   `Developing ovule` = "flower")
+audit_all$label_family    <- unname(tissue_family[audit_all$label])
+audit_all$best_set_family <- unname(tissue_family[audit_all$best_set])
+audit_all$matches_label   <- audit_all$label == audit_all$best_set
+audit_all$same_family     <- audit_all$label_family == audit_all$best_set_family
+audit_all$testable        <- !is.na(audit_all$own_z)
+
+testable_audit <- subset(audit_all, label != "Unannotated" & testable)
+agreement_by_file <- do.call(rbind, lapply(split(testable_audit, testable_audit$file), function(file_rows) {
+  data.frame(file = file_rows$file[1],
+             n_clusters = nrow(file_rows),
+             exact_agreement = round(mean(file_rows$matches_label), 2),
+             family_agreement = round(mean(file_rows$same_family, na.rm = TRUE), 2),
+             cell_weighted_exact_agreement = round(sum(file_rows$n_cells[file_rows$matches_label]) / sum(file_rows$n_cells), 2))
+}))
+agreement_by_file
+
+agreement_by_label <- aggregate(matches_label ~ label, data = testable_audit, FUN = mean)
+agreement_by_label[order(agreement_by_label$matches_label), ]
+
+# Strong cross-family mismatches: the candidates for genuine mislabeling
+subset(audit_all, testable & !matches_label & !same_family & best_z >= 1)[, c("file", "cluster", "label", "n_cells", "best_set", "best_z", "own_z")]
+```
+
+## QC: top differentially expressed genes of suspect clusters
+
+**Question.** What do the top markers of the clusters flagged above actually say about identity? Suspect clusters: flower 5, 8, 11; seedling 3d 5, 9; stem 8, 9; seed 125d 10. Read the top 20 genes against known biology, then compare with the authors' Supplementary Table 2 and web portal. If the portal shows the same cluster-to-label assignments, the issue is in their labeling and not in this code.
+
+Notes from the paper's methods for context: marker genes per cluster were found with `FindAllMarkers` (adjusted P \< 0.0005, average log2 fold change \> 2; 183 clusters), then removed if expression in the target cluster was not more than fourfold higher than in any cluster from other organs, or if log2 TPM exceeded 5 in any cluster from other organs. Organs were defined as: seeds (0 d and 1.25 d), seedlings (3, 6, 12 d), rosettes (21 and 30 d), stems, flowers and siliques.
+
+```{r qc_top_markers_of_suspect_clusters, eval=run_raw_object_checks}
+top_markers_for_clusters <- function(file_path, cluster_ids, number_of_genes = 20) {
+  loaded <- read_seurat_counts(file_path)
+  seurat_object <- loaded$seurat_object
+  DefaultAssay(seurat_object) <- "RNA"
+  Idents(seurat_object) <- "seurat_clusters"     # uses the existing normalized RNA data; do not renormalize
+  results <- lapply(setNames(cluster_ids, cluster_ids), function(cluster_id) {
+    markers <- FindMarkers(seurat_object, ident.1 = cluster_id, only.pos = TRUE,
+                           min.pct = 0.25, logfc.threshold = 0.5, max.cells.per.ident = 500)
+    head(markers[order(-markers$avg_log2FC), ], number_of_genes)
+  })
+  rm(loaded, seurat_object); gc()
+  results
+}
+
+suspect_clusters <- list(
+  "GSE226097_flower_250805.rds"     = c("5", "8", "11"),
+  "GSE226097_seedling_3d_250805.rds" = c("5", "9"),
+  "GSE226097_stem_250805.rds"       = c("8", "9"),
+  "GSE226097_seed_125d_250805.rds"  = c("10")
+)
+suspect_cluster_markers <- lapply(names(suspect_clusters), function(file_name) {
+  top_markers_for_clusters(file.path(dir_atlas_raw, file_name), suspect_clusters[[file_name]])
+})
+names(suspect_cluster_markers) <- names(suspect_clusters)
+suspect_cluster_markers
+```

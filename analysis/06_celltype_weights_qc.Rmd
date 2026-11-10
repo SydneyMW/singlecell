@@ -1,0 +1,150 @@
+---
+title: "06 Cell-type weights QC: label policy, pooling and weight variants"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+**Reads:** `data/intermediate/weights/weight_variants.rds` (script 06), `data/intermediate/atlas/atlas_normalized.rds` (script 02).
+**Writes:** figures only, as `figures/06_<chunk>-N.png`.
+
+**Design.** There is one profile per cell type, pooled across the kept contexts, and tau is computed across cell types on log2(TPM + 1). The weight is either W = tau x share (share = the fraction of the gene's total expression that falls in the cell type) or the hard rule (W = 1 if tau >= `hard_tau_cutoff` and the cell type is the gene's top cell type).
+
+- A gene gets no weight unless it reaches `minimum_expression_tpm` in some cell type.
+- Cell types with fewer than `minimum_cells_per_celltype` nuclei are dropped before tau is computed.
+- Two pooling methods: the unweighted mean of TPM columns, and summed counts followed by TPM. The second weights each context by its depth and avoids diluting a cell type that spans many contexts.
+
+```{r setup, include=FALSE}
+source(here::here("config.R"))
+setup_rmd("06")
+library(pheatmap)
+require_inputs(paths$weight_variants, paths$atlas_normalized)
+weight_variants  <- readRDS(paths$weight_variants)
+atlas_normalized <- readRDS(paths$atlas_normalized)
+column_metadata  <- atlas_normalized$column_metadata
+base_keep_column <- column_metadata$base_keep
+selected_variant <- weight_variants[[paste(suspect_columns_policy, pooling_choice, sep = "_")]]
+celltype_weights <- selected_variant$weights
+```
+
+# label policy for the suspect columns
+
+The suspect columns are defined once, in `3_column_metadata_and_filter`, and `suspect_columns_policy` removes them from `keep_column`. This table uses the base-kept columns (not Unannotated, at least the minimum cells), so it does not change with the switch. It shows which cell types depend on the suspect columns, how many contexts each cell type spans with and without them, and which would fall below the minimum nuclei or disappear.
+
+```{r label_policy_coverage}
+base_columns <- column_metadata[base_keep_column, ]
+base_columns$is_suspect <- base_columns$column_name %in% suspect_column_names
+
+celltype_coverage <- do.call(rbind, lapply(split(base_columns, base_columns$celltype), function(celltype_columns) {
+  clean_columns <- celltype_columns[!celltype_columns$is_suspect, ]
+  data.frame(celltype                = celltype_columns$celltype[1],
+             contexts_all            = nrow(celltype_columns),
+             contexts_clean          = nrow(clean_columns),
+             suspect_columns         = sum(celltype_columns$is_suspect),
+             nuclei_all              = sum(celltype_columns$n_cells),
+             nuclei_clean            = sum(clean_columns$n_cells),
+             organs_clean            = length(unique(clean_columns$organ)),
+             lost_entirely           = nrow(clean_columns) == 0,
+             below_minimum_nuclei    = nrow(clean_columns) > 0 && sum(clean_columns$n_cells) < minimum_cells_per_celltype)
+}))
+rownames(celltype_coverage) <- NULL
+celltype_coverage[order(celltype_coverage$contexts_clean, celltype_coverage$nuclei_clean), ]
+
+c(cell_types                    = nrow(celltype_coverage),
+  with_suspect_columns          = sum(celltype_coverage$suspect_columns > 0),
+  lost_entirely_if_excluded     = sum(celltype_coverage$lost_entirely),
+  below_minimum_nuclei_if_excluded = sum(celltype_coverage$below_minimum_nuclei),
+  one_context_with_suspect      = sum(celltype_coverage$contexts_all == 1),
+  one_context_without_suspect   = sum(celltype_coverage$contexts_clean == 1 & !celltype_coverage$lost_entirely))
+
+# The suspect columns themselves: how much of each cell type's nuclei do they carry?
+suspect_column_table <- base_columns[base_columns$is_suspect, c("column_name", "n_cells", "celltype")]
+suspect_column_table$share_of_celltype_nuclei <- round(
+  suspect_column_table$n_cells / celltype_coverage$nuclei_all[match(suspect_column_table$celltype, celltype_coverage$celltype)], 3)
+suspect_column_table
+```
+
+```{r label_policy_nuclei_heatmap, fig.width=9, fig.height=7}
+# Cell types by contexts, log10 nuclei; an "x" marks a suspect column
+nuclei_matrix  <- tapply(base_columns$n_cells, list(base_columns$celltype, base_columns$context), sum)
+suspect_marks  <- tapply(ifelse(base_columns$is_suspect, "x", ""), list(base_columns$celltype, base_columns$context), function(marks) marks[1])
+suspect_marks[is.na(suspect_marks)] <- ""
+pheatmap(log10(nuclei_matrix), cluster_rows = FALSE, cluster_cols = FALSE, na_col = "grey95",
+         display_numbers = suspect_marks, number_color = "black",
+         main = "log10 nuclei per cell type and context (x = suspect column)")
+```
+
+# Compare the variants (policy and pooling)
+
+**Questions.** How many cell types and genes does each variant keep? Do the pooling methods and the include/exclude policies agree on tau and on each gene's top cell type? Does tau depend on how many contexts a cell type spans? Are the reference genes low?
+
+```{r qc_weight_variant_comparison}
+# 1. Size of each variant
+variant_overview <- do.call(rbind, lapply(names(weight_variants), function(variant_name) {
+  variant <- weight_variants[[variant_name]]
+  data.frame(variant = variant_name, cell_types = ncol(variant$profile), columns = length(variant$columns),
+             genes_with_weight = sum(variant$gene_ok),
+             genes_tau_at_least_0.8 = sum(variant$gene_ok & variant$tau >= 0.8, na.rm = TRUE),
+             median_tau = round(median(variant$tau[variant$gene_ok], na.rm = TRUE), 3))
+}))
+variant_overview
+
+# 2. Do the variants agree on tau? (genes with a weight in every variant)
+genes_ok_in_all_variants <- Reduce(`&`, lapply(weight_variants, `[[`, "gene_ok"))
+tau_by_variant <- sapply(weight_variants, function(variant) variant$tau[genes_ok_in_all_variants])
+round(cor(tau_by_variant, method = "spearman", use = "pairwise.complete.obs"), 3)
+
+# 3. Include vs exclude, for each pooling method: tau agreement and how often the top cell type changes
+compare_policies <- function(pooling) {
+  included <- weight_variants[[paste0("include_", pooling)]]
+  excluded <- weight_variants[[paste0("exclude_", pooling)]]
+  both_ok <- included$gene_ok & excluded$gene_ok
+  c(genes_compared = sum(both_ok),
+    tau_spearman = cor(included$tau[both_ok], excluded$tau[both_ok], method = "spearman", use = "complete.obs"),
+    top_celltype_unchanged = mean(included$top_celltype[both_ok] == excluded$top_celltype[both_ok]))
+}
+sapply(c("mean_tpm", "summed_counts"), compare_policies)
+
+# 4. Gene-set sizes per cell type (hard rule, so the sizes are comparable) under each variant
+all_celltypes <- sort(unique(column_metadata$celltype[base_keep_column]))
+set_size_table <- sapply(weight_variants, function(variant) {
+  table(factor(variant$top_celltype[variant$gene_ok & variant$tau >= hard_tau_cutoff], levels = all_celltypes))
+})
+set_size_table
+
+# 5. Does tau depend on breadth? Median tau of genes grouped by how many contexts their top cell type spans
+tau_by_breadth <- sapply(weight_variants, function(variant) {
+  contexts_per_celltype <- table(column_metadata$celltype[match(variant$columns, column_metadata$column_name)])
+  breadth_of_top_celltype <- as.integer(contexts_per_celltype[variant$top_celltype])
+  breadth_group <- cut(breadth_of_top_celltype, c(0, 1, 2, Inf), labels = c("1 context", "2 contexts", "3+ contexts"))
+  tapply(variant$tau[variant$gene_ok], breadth_group[variant$gene_ok], median, na.rm = TRUE)
+})
+round(tau_by_breadth, 3)
+
+# 6. Within-context tau vs pooled tau (gene-level breadth-free specificity), under each policy
+within_context_tau_by_policy <- lapply(c(include = "include", exclude = "exclude"), function(policy) {
+  tau_within_context_mean(columns_for_policy(column_metadata, policy), column_metadata, atlas_normalized$tpm)
+})
+sapply(names(weight_variants), function(variant_name) {
+  variant <- weight_variants[[variant_name]]
+  within_tau <- within_context_tau_by_policy[[variant$policy]][names(variant$tau)]
+  cor(variant$tau[variant$gene_ok], within_tau[variant$gene_ok], method = "spearman", use = "complete.obs")
+})
+
+# 7. Reference genes should have low tau and low weights
+reference_genes <- c(ACT2 = "AT3G18780", UBQ10 = "AT4G05320", EF1A = "AT5G60390", PP2AA3 = "AT1G13320", TIP41 = "AT4G34270")
+data.frame(gene = names(reference_genes),
+           tau = round(selected_variant$tau[reference_genes], 3),
+           maximum_weight = round(apply(celltype_weights[reference_genes, , drop = FALSE], 1, max), 3),
+           top_celltype = selected_variant$top_celltype[reference_genes], row.names = NULL)
+```
+
+**How to read it.**
+
+- **Items 2 and 3:** if the policies agree closely (tau Spearman near 1, top cell type unchanged for most genes), the suspect columns hardly affect the weights and the choice matters little. A large drop concentrates in the cell types that depend on those columns.
+- **Item 4:** gene sets with only a few dozen genes under the hard rule will have little power in stage A, and may cover only a handful of LD blocks.
+- **Item 5:** if single-context cell types have the highest median tau, specificity is partly "exists in one organ and stage". Compare with item 6: within-context tau does not have this problem.
+- **Item 7:** reference genes should have low tau and low weights.
+
+Decide `pooling_choice` and `weight_definition` from these tables and fix them before stage A is run.

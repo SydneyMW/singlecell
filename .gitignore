@@ -1,0 +1,18 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+.DS_Store
+.logs/
+*.html
+*_files/
+*.png
+*.csv
+*.gtf
+*.rda
+*.rds
+*.gz
+# data and archived data/workspaces stay local
+data/
+archive/data/
+archive/workspace/

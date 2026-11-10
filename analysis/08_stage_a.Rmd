@@ -1,0 +1,76 @@
+---
+title: "08 Stage A: cell-type enrichment of the BIO1 scan signal"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+**Reads:** `data/final/stage_a_results.rds` (script 08) and `data/intermediate/gene_snp/gene_stat.rds` (script 07).
+**Writes:** figures only, as `figures/08_<chunk>-N.png`.
+
+**How it works.**
+
+- **Gene statistic.** Each gene gets one number, S_g: the percentile of its lead SNP's \|z_cal\| among genes with similar SNP counts (deciles). SNP-dense genes therefore don't win by chance, and the chr5 spike can't dominate.
+- **Enrichment.** E_c = sum_g W_gc S_g / sum_g W_gc is the weighted mean percentile of a cell type's genes; 0.5 means no enrichment.
+- **Two nulls,** with `n_permutations` each:
+  - matched: shuffle S_g within expression quartiles;
+  - circular: rotate S_g along the genome-ordered genes, which keeps local LD and tandem-gene correlation intact.
+- **Pass rule.** One-sided empirical p = (1 + #{null >= obs}) / (B + 1), with BH across cell types per null. A cell type passes when q <= 0.05 under both nulls.
+
+```{r setup, include=FALSE}
+source(here::here("config.R"))
+setup_rmd("08")
+require_inputs(paths$stage_a, paths$gene_stat)
+stage_a_results <- readRDS(paths$stage_a)
+gene_stat       <- readRDS(paths$gene_stat)
+```
+
+# Gene statistic
+
+```{r gene_statistic}
+c(genes_with_snps = nrow(gene_stat), distinct_lead_snps = uniqueN(gene_stat$lead_snp),
+  median_snps_per_gene = median(gene_stat$snps))
+table(gene_stat$snp_bin)
+```
+
+# Results under each suspect-column policy
+
+The `include` table is primary; `exclude` is the sensitivity run without the suspect columns.
+
+```{r stage_a_tables}
+show_columns <- c("cell_type", "effective_genes", "observed_E", "z_matched", "q_matched", "z_circular", "q_circular", "passes", "suspect_only")
+lapply(stage_a_results, function(result) result$table[, show_columns])
+lapply(stage_a_results, `[[`, "passing")
+```
+
+# Tiers
+
+These tiers are fixed before looking at Stage B: significant (q <= `significant_q` under both nulls), relaxed (q <= `relaxed_q` under both), and nominal (uncorrected p <= 0.05 under both).
+
+```{r stage_a_tiers}
+tier_table <- function(result_table) {
+  worst_q <- pmax(result_table$q_matched, result_table$q_circular)
+  worst_p <- pmax(result_table$p_matched, result_table$p_circular)
+  data.frame(cell_type = result_table$cell_type, worst_q = signif(worst_q, 3), worst_p = signif(worst_p, 3),
+             tier = ifelse(worst_q <= significant_q, "significant",
+                    ifelse(worst_q <= relaxed_q, "relaxed",
+                    ifelse(worst_p <= 0.05, "nominal", "not supported"))))
+}
+lapply(stage_a_results, function(result) tier_table(result$table))
+```
+
+# Include vs exclude
+
+```{r include_vs_exclude, fig.width=6, fig.height=5}
+shared_types <- intersect(stage_a_results$include$table$cell_type, stage_a_results$exclude$table$cell_type)
+include_table <- stage_a_results$include$table[match(shared_types, stage_a_results$include$table$cell_type), ]
+exclude_table <- stage_a_results$exclude$table[match(shared_types, stage_a_results$exclude$table$cell_type), ]
+cor(include_table$z_circular, exclude_table$z_circular)
+plot(include_table$z_circular, exclude_table$z_circular, pch = 16, col = "#2a78d6", las = 1,
+     xlab = "z (circular null), include", ylab = "z (circular null), exclude")
+abline(0, 1, col = "#52514e", lty = 2)
+text(include_table$z_circular, exclude_table$z_circular, shared_types, cex = 0.6, pos = 3)
+```
+
+**Reading the tables.** `observed_E` is the weighted mean percentile. Guard cells and Stele pass under both policies. The effect is small, about 1.4 percentile points. Phloem sits well below chance (z about -2); a significantly-below-chance result is not tested, because the tests are one-sided. Lambda calibration plays no role here, because everything is percentile-based.

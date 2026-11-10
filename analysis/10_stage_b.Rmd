@@ -1,0 +1,103 @@
+---
+title: "10 Stage B: polygenic climate scores per plot"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+**Reads:** `data/final/stage_b_scores_<policy>.rds` (script 10) and `data/intermediate/deltas/frequency_input_checks.rds` (script 09c).
+**Writes:** figures only, as `figures/10_<chunk>-N.png`.
+
+**Score.** PS(j, c) = sum_g W(g,c) z(g) dp(j,g) / sum_g W(g,c), with dp(j,g) = p(j,g) - p0(g).
+
+- W(g,c): the Stage A weight (times the block weight when `one_lead_snp_per_block`).
+- z(g): the signed calibrated z of the gene's lead SNP.
+- p(j,g): the lead SNP's frequency in plot j's last sequenced generation; p0(g): its frequency in the founders (seed mix).
+
+The per-plot summary is the mean over the selected cell types. The z-values came from the same plots, so every score tracks site BIO1 by construction, and cross-site comparisons are descriptive. Validation needs leave-one-site-out or home-climate checks.
+
+```{r setup, include=FALSE}
+source(here::here("config.R"))
+setup_rmd("10")
+stage_b_path <- paste0(paths$stage_b_prefix, "_scores_", stage_a_policy, ".rds")
+require_inputs(stage_b_path, paths$freq_checks)
+stage_b <- readRDS(stage_b_path)
+frequency_checks <- readRDS(paths$freq_checks)
+list2env(stage_b[c("selected_cell_types", "stage_a_table", "snp_table", "plot_summary", "site_summary", "score_columns")],
+         envir = environment())
+stage_b_scores   <- stage_b$scores
+stage_b_specific <- stage_b$specific
+```
+
+# Inputs
+
+Frequency source: the un-switched hapFIRE plot frequencies and founder p0. The kmate randswitch files are archived in `archive/data/kmate/`; see `archive/rmd/datacheck_kmate_randswitch_ARCHIVE.Rmd`.
+
+```{r frequency_input_checks}
+frequency_checks
+stage_b$settings
+c(genes = nrow(snp_table), distinct_lead_snps = uniqueN(snp_table$snp), distinct_blocks = uniqueN(snp_table$block))
+```
+
+| Check | Expected | 10 Nov 2026 |
+|---|---|---|
+| Lead SNPs and plots | 27,086 and 355, no missing values | yes |
+| LD-pruned file, shared SNPs | identical | 641 SNPs, max difference 0 |
+| cor(p0, plot mean) | high | 0.992 (1.6% look flipped) |
+| Orientation (top 500 lead SNPs) | near 1 | 0.972 |
+
+# Which cell types does each rule keep?
+
+Rules: **all** (descriptive; no gate), **significant** (q <= `significant_q` under both nulls) and **relaxed** (q <= `relaxed_q` under both; exploratory).
+
+```{r selected_cell_types}
+sapply(selected_cell_types, length)
+selected_cell_types
+stage_a_table[, c("cell_type", "observed_E", "z_matched", "z_circular", "q_matched", "q_circular", "tier", "suspect_only")]
+```
+
+# Checks on the three versions
+
+**Questions.** Do the cell types' scores carry different information, or are they near copies of each other? Does each version track site temperature, and does that go beyond the genome-wide score? (Tracking BIO1 is expected, since z came from the same plots; this is a description, not a validation.)
+
+```{r score_redundancy}
+redundancy_set <- if ("relaxed" %in% names(stage_b_scores)) "relaxed" else "all"
+round(cor(stage_b_scores[[redundancy_set]]), 2)
+round(cor(site_summary[, score_columns, drop = FALSE]), 2)
+sapply(site_summary[, score_columns, drop = FALSE], function(column) cor(column, site_summary$bio1))
+```
+
+```{r site_score_vs_bio1, fig.width=10, fig.height=3.6}
+par(mfrow = c(1, length(stage_b_scores)))
+for (rule in names(stage_b_scores)) {
+  column <- paste0("mean_", rule)
+  plot(site_summary$bio1, site_summary[[column]], pch = 16, col = "#2a78d6", las = 1,
+       xlab = "site BIO1 (C)", ylab = "mean score", main = paste(rule, "-", length(selected_cell_types[[rule]]), "cell types"))
+  abline(lm(site_summary[[column]] ~ site_summary$bio1), col = "#52514e", lty = 2)
+}
+par(mfrow = c(1, 1))
+```
+
+Cell-type-specific scores (the genome-wide reference subtracted) for the significant set, against site BIO1:
+
+```{r specific_score_vs_bio1, fig.width=10, fig.height=3.6}
+specific_set <- if ("significant" %in% names(stage_b_specific)) "significant" else "all"
+specific_by_site <- aggregate(as.data.frame(stage_b_specific[[specific_set]]),
+                              by = list(site = plot_summary$site, bio1 = plot_summary$bio1), FUN = mean)
+cell_types_shown <- head(selected_cell_types[[specific_set]], 4)
+par(mfrow = c(1, length(cell_types_shown)))
+for (cell_type in cell_types_shown) {
+  plot(specific_by_site$bio1, specific_by_site[[cell_type]], pch = 16, col = "#1baf7a", las = 1,
+       xlab = "site BIO1 (C)", ylab = "score minus genome-wide", main = cell_type)
+  abline(h = 0, col = "#e3e2de", lwd = 2)
+}
+par(mfrow = c(1, 1))
+sapply(cell_types_shown, function(cell_type) cor(specific_by_site[[cell_type]], specific_by_site$bio1))
+```
+
+**Reading the checks.**
+
+- **Redundancy.** If the correlations between cell types are near 1, extra cell types add copies of one score, and the choice of rule changes little.
+- **Rule choice.** If the three versions agree closely at site level, the rule is not driving the result.
+- **Comparing cell types.** Use the scores with the genome-wide score subtracted (`stage_b_specific`).

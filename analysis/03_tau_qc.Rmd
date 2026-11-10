@@ -1,0 +1,165 @@
+---
+title: "03 Tau QC"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+**Reads:** `data/intermediate/tau/tau.rds` (script 03) and `data/intermediate/atlas/atlas_normalized.rds` (script 02).
+**Writes:** figures only, as `figures/03_<chunk>-N.png`.
+
+Tau (Yanai 2005) on y = log2(x + 1) of the pooled profile: tau_g = sum_c (1 - y_gc / max_c y_gc) / (n_ci - 1), NA if max = 0. Columns are normalized, filtered (>= 50 nuclei, not Unannotated, suspect-column policy), then pooled by cell type (unweighted mean of columns).
+
+```{r setup, include=FALSE}
+source(here::here("config.R"))
+setup_rmd("03")
+require_inputs(paths$tau, paths$atlas_normalized)
+tau_results      <- readRDS(paths$tau)
+atlas_normalized <- readRDS(paths$atlas_normalized)
+column_metadata_kept     <- with(atlas_normalized, column_metadata[column_metadata$keep, ])
+normalized_counts        <- atlas_normalized$normalized_kept
+normalized_pooled_counts <- atlas_normalized$normalized_pooled
+cpm_pooled               <- atlas_normalized$cpm_pooled
+tpm_pooled               <- atlas_normalized$tpm_pooled
+tau_cpm_celltype   <- tau_results$tau_cpm
+tau_tpm_celltype   <- tau_results$tau_tpm
+tau_celltype       <- tau_results$tau_celltype
+tau_within_context <- tau_results$tau_within_context
+```
+
+## QC: CPM-based vs TPM-based tau
+
+**Question.** Does the choice of normalization change tau? (Gene length cancels in tau only on the linear scale; on log2(x + 1) it does not cancel exactly.)
+
+**Result so far.** Spearman correlation between the two versions:
+
+```         
+0.9875739
+```
+
+Compare on genes expressed in at least one pooled cell type.
+
+```{r qc_tau_cpm_vs_tpm}
+stopifnot(identical(rownames(cpm_pooled), rownames(tpm_pooled)))
+genes_expressed_in_pool <- rownames(cpm_pooled)[rowSums(cpm_pooled >= 1) >= 1]   # same genes for both versions
+cor(tau_cpm_celltype[genes_expressed_in_pool], tau_tpm_celltype[genes_expressed_in_pool],
+    method = "spearman", use = "complete.obs")
+plot(tau_cpm_celltype[genes_expressed_in_pool], tau_tpm_celltype[genes_expressed_in_pool],
+     pch = ".", xlab = "tau (CPM)", ylab = "tau (TPM)")
+```
+
+# C. Gene filtering and tau diagnostics
+
+## QC: expression-threshold sensitivity of tau
+
+**Question.** A fixed CPM/TPM cutoff means different raw counts in shallow vs deep columns, and tau is sensitive to near-zero genes (one stray count in one column looks perfectly specific). How much do the number of genes kept and tau itself depend on the cutoff?
+
+**What to look for.** Median tau and the share of tau \> 0.9 should stabilize as the threshold rises; a pile-up of tau near 1 at low maximum expression is noise. The knee of the plot is an empirical cutoff. Also compare the lowest TPM plotted in Fig 4B (check the authors' methods) so Fig 4B is not trimmed differently.
+
+**Result:**
+
+- **The funnel is the noise pattern I was concerned about.** Below about 1 TPM maximum pooled expression (log10 \< 0), almost every gene has tau ≥ 0.7, and tau climbs toward 1 as expression falls to 0.001 TPM. Those are essentially single stray counts in a deep column, not cell-type-specific genes.
+
+- **Where the knee falls.** The density shifts to tau \> 0.8 below roughly log10 0.5, which is 3 TPM. That suggests a minimum of about 1–3 TPM maximum pooled expression, but the histogram below needs to confirm it.
+
+```{r qc_tau_threshold_sensitivity}
+threshold_values <- c(0, 0.1, 0.5, 1, 2)
+threshold_sensitivity <- do.call(rbind, lapply(threshold_values, function(threshold) {
+  genes_kept <- rowSums(normalized_pooled_counts > threshold) >= 1
+  data.frame(threshold = threshold,
+             n_genes_kept = sum(genes_kept),
+             median_tau = median(tau_celltype[genes_kept], na.rm = TRUE),
+             fraction_tau_above_0.9 = mean(tau_celltype[genes_kept] > 0.9, na.rm = TRUE))
+}))
+threshold_sensitivity
+
+maximum_pooled_expression <- apply(normalized_pooled_counts, 1, max)
+has_expression <- maximum_pooled_expression > 0
+smoothScatter(log10(maximum_pooled_expression[has_expression]), tau_celltype[has_expression],
+              xlab = "log10 maximum pooled expression", ylab = "tau")
+```
+
+## QC: tau distribution and housekeeping genes
+
+**Question.** Is tau sensible? Widely used reference genes should have low tau. (Gene ids below are the common Arabidopsis reference genes; verify them against TAIR before relying on this.)
+
+**Result:**
+
+- **The histogram is bimodal**, with a broad-expression mode near 0.2–0.25 and a specific mode at 1.0. That shape is typical for tau. Part of the 0.95–1.0 spike is the noise genes above, so some of that mode will shrink once low-expression genes are removed.
+
+- **The real specific genes.** The upper-right tail (log10 2–3, tau around 0.8–0.9) is probably highly expressed genes specific to one context, which is the biology you want.
+
+```{r qc_tau_distribution_and_reference_genes}
+hist(tau_celltype, breaks = 50, xlab = "tau (pooled by cell type)", main = "")
+c(fraction_na = mean(is.na(tau_celltype)), fraction_above_0.9 = mean(tau_celltype > 0.9, na.rm = TRUE))
+
+reference_genes <- c(ACT2 = "AT3G18780", UBQ10 = "AT4G05320", EF1A = "AT5G60390",
+                     PP2AA3 = "AT1G13320", TIP41 = "AT4G34270")
+reference_genes <- reference_genes[reference_genes %in% names(tau_celltype)]
+round(tau_celltype[reference_genes], 2)    # expected: low
+```
+
+## QC: how many contexts does each cell type span?
+
+**Question.** Pooled tau mixes organ/stage breadth with cell-type specificity because cell types span different numbers of contexts (for example Trichome appears only in stem; Epidermis in nearly every context). This table is the basis for the `n_contexts` covariate in Part 7.
+
+**Result:**
+
+- **14 of 23 labels appear in exactly one context.** Only Epidermis (10), Stele (7), Guard (7), Mesophyll (5) and Meristematic (5) span several.
+
+- **For single-context types, “cell type” really means “organ, stage and cell type”.** A gene specific to flower Tapetum is also specific to flower. Four of the grant’s five highlighted types, Trichome, Xylem, Cambium and Trichoblast, are all single-context. So the tau is a mixture of cell-type and organ/stage specificity, which is the confound I flagged earlier.
+
+- **Pooling dilutes broad types.** `pool_columns_by_group` averages columns equally. A gene expressed only in one organ’s epidermis is averaged against nine other Epidermis columns, so its Epidermis value falls, while a gene in a single-context type keeps its full expression. This biases tau toward the single-context types.
+
+```{r qc_contexts_per_celltype}
+contexts_per_celltype <- rowSums(table(column_metadata_kept$celltype, column_metadata_kept$context) > 0)
+sort(contexts_per_celltype)
+```
+
+## QC: sensitivity of tau to dropping suspect contexts
+
+**Question.** Tau is computed with cell types from contexts whose labels failed the marker checks (Part 6). How much does it change without them? Cell types that exist only in those contexts (for example Trichome, Cambium, Tapetum) drop out, so compare only on genes expressed in the remaining columns.
+
+**Result:**
+
+- **Fairly robust, but a weak test.** Across about 20,000 genes, rank correlation is dominated by the broad-versus-narrow ordering, which both versions share. It tells you little about the high-tau genes you care about.
+
+- **Some change is mechanical.** Genes whose top column was one of the dropped types (Tapetum, Trichome and so on) have to change.
+
+- **A sharper test.** Check whether the top cell type for each gene survives, among genes whose top type was retained:
+
+```{r qc_tau_without_suspect_contexts}
+suspect_contexts <- c("flower|42d", "stem|37d", "seedling|3d")
+columns_without_suspects <- !column_metadata_kept$context %in% suspect_contexts
+
+pooled_without_suspects <- pool_columns_by_group(normalized_counts[, columns_without_suspects],
+                                                 column_metadata_kept$celltype[columns_without_suspects])
+tau_without_suspects <- apply(log2(pooled_without_suspects + 1), 1, calculate_tau)
+
+genes_to_compare <- rowSums(pooled_without_suspects >= 1) >= 1
+cor(tau_celltype[genes_to_compare], tau_without_suspects[genes_to_compare], method = "spearman", use = "complete.obs")
+```
+
+```{r qc_tau_top_cell_types_retained}
+top_celltype_full    <- colnames(normalized_pooled_counts)[max.col(normalized_pooled_counts, ties.method = "first")]
+top_celltype_reduced <- colnames(pooled_without_suspects)[max.col(pooled_without_suspects, ties.method = "first")]
+top_type_retained    <- top_celltype_full %in% colnames(pooled_without_suspects)
+
+high_tau_genes <- genes_to_compare & top_type_retained & !is.na(tau_celltype) & tau_celltype > 0.8
+c(n_genes = sum(high_tau_genes),
+  top_type_unchanged = mean(top_celltype_full[high_tau_genes] == top_celltype_reduced[high_tau_genes]))
+```
+
+## QC: within-context tau and organ breadth
+
+**Question.** How much does pooled tau depend on organ/stage breadth? Within-context tau (tau inside each organ\|stage with at least 4 cell types, averaged over contexts) and `n_contexts_expressed` (contexts with mean normalized expression >= 1) are the breadth-aware alternatives from script 03.
+
+```{r qc_within_context_tau_vs_pooled}
+genes_compared <- !is.na(tau_celltype) & !is.na(tau_within_context)
+cor(tau_celltype[genes_compared], tau_within_context[genes_compared], method = "spearman")
+smoothScatter(tau_celltype[genes_compared], tau_within_context[genes_compared],
+              xlab = "pooled tau", ylab = "within-context tau (mean over contexts)")
+boxplot(tau_celltype ~ pmin(tau_results$n_contexts_expressed, 10), las = 1,
+        xlab = "contexts with mean expression >= 1 (10 = 10+)", ylab = "pooled tau")
+```

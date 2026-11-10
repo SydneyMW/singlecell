@@ -1,0 +1,860 @@
+---
+title: "00 Explore the Seurat files"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+source(here::here("config.R"))   # paths and helpers; this file is exploration only (to be archived)
+setup_rmd("00")
+library(Seurat)
+library(flextable)
+
+path_in  <- paste0(dir_atlas_raw, "/")                         # raw Seurat files on the shared drive (read only)
+path_out <- file.path(dir_intermediate, "explore_00")          # scratch output; the pipeline's pseudobulk is scripts/01
+dir.create(path_out, recursive = TRUE, showWarnings = FALSE)
+
+# Tutorial for generating PCs and plotting clusters:
+# <https://hbctraining.github.io/scRNA-seq/lessons/07_SC_clustering_cells_SCT.html>
+```
+
+# Part 1: Explore Single Dataset (Flower)
+
+## Read in single dataset
+
+```{r, eval=FALSE}
+data_flower <- readRDS(paste0(path_in, "GSE226097_flower_250805.rds"))
+dim(data_flower) # 21799 11888
+head(data_flower) |> tibble::rownames_to_column() |> flextable()
+```
+
+## Inspect Seurat Object
+
+- **Assays** include "integrated" and "RNA" - Use the integrated assay in Seurat for cell alignment, clustering, and visualization across datasets, and the RNA assay for differential gene expression analysis
+- **Row Names:** Gene IDs "AT1G01010" "AT1G01020" "AT1G01030"...
+  - Ex: "AT1G01010" is a TAIR locus identifier for the NAC001 gene in Arabidopsis thaliana
+- **Column Names:** 16-character single-cell barcode generated using the 10x Genomics Chromium platform. The suffix -1_1 indicates the sample multiplexing library configuration or the batch alignment lane designation.
+  - Ex: "AAACCCAAGCAAACAT-1_1" "AAACCCACAACTGATC-1_1"...
+
+```{r 0_attributes, include=FALSE, eval=FALSE}
+# Attributes
+slotNames(data_flower) # assays, meta.data, active.assay, active.ident, graphs, neighbors, reductions, images, project.name, misc, version, commands, tools
+data_flower@assays # $RNA (21799 features for 11888 cells), $integrated (2000 features for 11888 cells)
+Assays(data_flower) # "integrated" "RNA"
+DefaultAssay(data_flower) # "RNA"
+data_flower@assays$RNA |> head()
+data_flower@graphs # $integrated_nn, $integrated_snn - Graph objects each containing 11888 cells
+data_flower[["RNA"]]$counts[1:5, 1:5] # 5 x 5 sparse Matrix of class "dgCMatrix"
+
+colnames(data_flower[["integrated"]]$data) # "AAACCCAAGCAAACAT-1_1" "AAACCCACAACTGATC-1_1"...
+rownames(data_flower) |> head() # Gene IDs "AT1G01010" "AT1G01020" "AT1G01030"...
+data_flower@meta.data |> tail() # Contains cell type/stage cols
+```
+
+## Extract scRNA counts
+
+```{r, eval=FALSE}
+# (Seurat v5 syntax)
+counts_raw <- data_flower[["RNA"]]$counts
+counts_norm <- data_flower[["RNA"]]$data
+
+counts_raw[1:8, 1:3]
+counts_norm[1:8, 1:3]
+```
+
+## Psuedobulk one dataset
+
+```{r, eval=FALSE}
+files <- files[3]  # GSE226097_rosette_21d_230221.rds
+f <- files
+parse_name(f)
+LABEL_COL <- "CellType"
+
+pb_rosette_21d <- pseudobulk_one(f)
+pb_rosette_21d$pb |> head()
+```
+
+Double check library in cell names (1-1 suffix)
+
+```{r, eval=FALSE}
+lib <- sub(".*_", "", colnames(data_flower))
+table(lib)
+table(lib, data_flower$CellType)
+
+# Sanity check: the same bare barcode should reappear across libraries
+bare <- sub("_[0-9]+$", "", colnames(data_flower))
+mean(duplicated(bare))     # >0 means the suffix is distinguishing libraries
+```
+
+# Part 2: Pseudobulk Datasets
+
+## Iteratively read in, parse, and pseudobulk each dataset
+
+```{r, eval=FALSE}
+LABEL_COL <- "CellType"
+files <- list.files(path_in, pattern = "^GSE226097_.*\\.rds$", full.names = TRUE)
+#files <- files[1:3]
+
+# Parse "GSE226097_seedling_6d_230221.rds" -> organ = seedling, stage = 6d, release = 230221
+parse_name <- function(f) {
+  parts <- strsplit(sub("\\.rds$", "", basename(f)), "_")[[1]]
+  parts <- parts[-1]                              # drop GSE226097
+  release <- tail(parts, 1)
+  mid     <- head(parts, -1)
+  organ   <- mid[1]
+  stage   <- if (length(mid) > 1) mid[2] else "NA"   # flower/silique/stem have no stage - in paper, stem: 37, flower: 42, silique: 47
+  stage   <- if (length(mid) > 1) {
+    mid[2]
+  } else if (organ == "stem") {
+    "37d"
+  } else if (organ == "flower") {
+    "42d"
+  } else if (organ == "silique") {
+    "47d"
+  } else {
+    "NA"
+  }
+  list(organ = organ, stage = stage, release = release)
+}
+
+pseudobulk_one <- function(f) {
+  info <- parse_name(f)
+  obj  <- readRDS(f)
+  
+  stopifnot(LABEL_COL %in% colnames(obj@meta.data))
+  
+  # Raw counts (v5 uses layer=, v4 uses slot=)
+  counts <- tryCatch(GetAssayData(obj, assay = "RNA", layer = "counts"),
+                     error = function(e) GetAssayData(obj, assay = "RNA", slot = "counts"))
+  
+  # Double check that counts are integer-valued
+  x <- counts@x[seq_len(min(1e5, length(counts@x)))]
+  if (any(x != round(x))) warning(basename(f), ": counts are not integers, check the assay")
+  
+  labels <- as.character(obj@meta.data[[LABEL_COL]])
+  # labels <- paste(obj@meta.data[[SAMPLE_COL]], obj@meta.data[[LABEL_COL]], sep = "~") # alternative if we need to pseudobulk by sample and celltype
+  ncells <- table(labels)
+  
+  # Memory-light sum per group: counts %*% sparse indicator matrix
+  grp <- factor(labels)
+  ind <- sparseMatrix(i = seq_along(grp), j = as.integer(grp), x = 1,
+                      dims = c(length(grp), nlevels(grp)),
+                      dimnames = list(colnames(counts), levels(grp)))
+  pb <- counts %*% ind
+  colnames(pb) <- paste(info$organ, info$stage, levels(grp), sep = "|")
+  
+  res <- list(
+    pb      = pb,
+    ncells  = setNames(as.integer(ncells[levels(grp)]), colnames(pb)),
+    info    = info,
+    genes   = rownames(counts),
+    labels  = sort(unique(labels))
+  )
+  rm(obj, counts, ind); gc()
+  res
+}
+
+for (f in files) {
+  out <- file.path(path_out, sub("\\.rds$", "_pb.rds", basename(f)))
+  #if (file.exists(out)) next                 # won't rerun automatically; comment out to recreate
+  #message("Processing ", basename(f))
+  pb <- pseudobulk_one(f)
+  if (pb$info$organ %in% c("flower","stem","silique")) {
+    out = gsub(pb$info$organ, paste0(pb$info$organ, "_", pb$info$stage), out) # substitute "stem_" with "stem_37d_", paste organ+stage
+  }
+  saveRDS(pb, out)
+  print(paste0("Labels in ", basename(f), " --- ", paste0(pb$labels, collapse="; ")))
+}
+```
+
+Use output to help determine future label harmonization:
+
+```         
+[1] "Labels in GSE226097_flower_250805.rds --- Anther; Developing ovule; Epidermal; Gynoecium and developing ovule; Male meiocyte; Pollen; Tapetum; Unknown; Vascular"
+[1] "Labels in GSE226097_rosette_21d_230221.rds --- Epidermal; Guard; Meristematic; Stele; Unannotated"
+[1] "Labels in GSE226097_rosette_30d_230221.rds --- Epidermal; Guard; Meristematic; Mesophyll; Stele; Unannotated"
+[1] "Labels in GSE226097_seed_0d_230221.rds --- Epidermal; Guard; Meristematic; Seed_coat; Stele; Unannotated"
+[1] "Labels in GSE226097_seed_125d_250805.rds --- Dividing; Embryo radicle ; Embryo, abaxial leaf primordia; Epidermal; Mesophyll; Mesophyll (seed cotyledons); Phloem; Root stele; Seed coat; Unknown; Vascular"
+[1] "Labels in GSE226097_seedling_12d_230221.rds --- Epidermal; Guard; Mesophyll; Stele; Unannotated"
+[1] "Labels in GSE226097_seedling_3d_250805.rds --- Dividing; Epidermis; Mesophyll; Phloem; Phloem parenchyma; Trichoblast; Unknown; Vascular"
+[1] "Labels in GSE226097_seedling_6d_230221.rds --- Epidermal; Guard; Meristematic; Mesophyll; Stele"
+[1] "Labels in GSE226097_silique_230221.rds --- Epidermal; Guard; Mature_silique; Meristematic; Seed_(silique); Stele; Young_silique"
+[1] "Labels in GSE226097_stem_250805.rds --- Cambium; Epidermal; Guard; Phloem; Trichome; Unknown; Vascular; Xylem"
+```
+
+## Read in psuedobulk datasets
+
+```{r}
+pb_files <- list.files(path_out, pattern = "_pb\\.rds$", full.names = TRUE)
+#pb_files <- pb_files[2:3]
+res <- lapply(pb_files, readRDS)
+```
+
+## Harmonize labels
+
+Note inconsistencies (i.e. "Seed_coat" and "Seed coat")
+
+Decide whether to label by cell type, organ, and/or developmental stage, or both (i.e. "Young_silique" vs. "Mature_silique" vs. "Seed_silique")
+
+NOTE: organ and stage (i.e. flower/silique/stem, 3d/6d/12d) are already parsed from file name if given. So additional info read from the metadata (cellType column) should prioritize cell type (i.e. epidermis, seed coat, mesophyll, meristem, etc.)
+
+```{r}
+# Pull unique labels to determine harmonization
+sort(unique(unlist(lapply(res, `[[`, "labels"))))
+```
+
+```{r}
+label_map <- c(
+  # Formatting
+  "Seed_coat"                   = "Seed coat",
+  "Unknown"                     = "Unannotated",
+  "Epidermal"                   = "Epidermis",
+  
+  # Silique --- silique are all coming from single-stage file; aggregate for now
+  "Seed_(silique)"              = "Silique seed",   # OPTION: "Silique seed: or "Silique"
+  "Mature_silique"              = "Mature silique", # OPTION: "Mature silique" or "Silique"
+  "Young_silique"               = "Young silique",  # OPTION: "Young silique" or "Silique"
+  
+  # "Mesophyll (seed cotyledons)" and "Mesophyll" both appear in seed_125d; aggregate for now
+  "Mesophyll (seed cotyledons)" = "Mesophyll",
+  
+  # Stele and root stele
+  "Root stele"                  = "Stele",
+  
+  # "Gynoecium and developing ovule" and "Developing ovule" both appear in flower; aggregate for now
+  "Gynoecium and developing ovule" = "Developing ovule",
+  
+  # "Phloem parenchyma" and "Phloem" both found in seedling_3d; aggregate for now
+  "Phloem parenchyma" = "Phloem",
+  
+  # "Dividing" shows up in seed and seedling datasets - label meristematic?
+  "Dividing" = "Dividing",  # OPTION: "Meristematic"
+
+  # "Xylem", "Vascular" appear in same file; keep separate for now
+  
+  # NOTE: "Embryo radicle" is a preliminary root; "Embryo, abaxial leaf primordia" is a leaf primordium. Meristematic?
+  # "Embryo radicle " = "Meristematic",
+  # "Embryo radicle" = "Meristematic",
+  "Embryo radicle " = "Embryo radicle",
+  "Embryo radicle" = "Embryo radicle",
+  "Embryo, abaxial leaf primordia" = "Embryo, abaxial leaf primordia"
+  
+)
+
+harmonize_labels <- function(r, map) {
+  pb    <- r$pb
+  parts <- strsplit(colnames(pb), "|", fixed = TRUE)           # organ | stage | celltype
+  prefix <- vapply(parts, function(p) paste(p[1:2], collapse = "|"), "")
+  ct     <- trimws(vapply(parts, function(p) paste(p[-(1:2)], collapse = "|"), ""))
+  hit    <- ct %in% names(map)
+  ct[hit] <- unname(map[ct[hit]])
+
+  new_names <- paste(prefix, ct, sep = "|")
+  grp <- factor(new_names, levels = unique(new_names))
+
+  # Sum counts and cell numbers for columns that now share a name
+  ind <- sparseMatrix(i = seq_along(grp), j = as.integer(grp), x = 1,
+                      dims = c(length(grp), nlevels(grp)),
+                      dimnames = list(colnames(pb), levels(grp)))
+  nc <- r$ncells[colnames(pb)]
+
+  r$pb     <- pb %*% ind
+  r$ncells <- setNames(as.integer(tapply(nc, grp, sum)), levels(grp))
+  r$labels <- sort(unique(ct))
+  r
+}
+
+res_h <- lapply(res, harmonize_labels, map = label_map)
+names(res_h) <- sub("_pb\\.rds$", "", basename(pb_files))
+
+# Recheck labels
+sort(unique(unlist(lapply(res_h, `[[`, "labels"))))
+```
+
+## Unify genes across files
+
+Per output below, a total of 27,522 unique genes appear across files, while 17,942 are shared across all. Decide whether to keep union (and 0-impute missing) or intersection of genes.
+
+```{r, eval=FALSE}
+# 1. Check gene IDs are identical across files
+gene_sets <- lapply(res_h, `[[`, "genes")
+all(sapply(gene_sets, identical, gene_sets[[1]]))   # want TRUE
+# Not identical across files, so find intersection of genes
+
+# Find intersect and union of genes across all files
+shared_genes <- gene_sets[1][[1]]
+all_genes <- gene_sets[1][[1]]
+for (i in 1:length(gene_sets)) {
+  shared_genes <- intersect(shared_genes, gene_sets[i][[1]])
+  all_genes <- union(all_genes, gene_sets[i][[1]])
+  cat(paste0("gene set #", i, ": ", length(gene_sets[i][[1]]), " genes\t", 
+             length(shared_genes), " shared\t",
+             length(all_genes), " total\n"
+             ))
+}
+# res_h[[1]]$pb[shared_genes, ]
+```
+
+**OPTION 1:** Only look at genes which are shared across ALL datasets (res_intersect)
+
+```{r, eval=FALSE}
+# OPTION 1: Only look at genes which are shared across ALL datasets (res_intersect)
+res_intersect <- lapply(res_h, function(r) {
+  stopifnot(all(shared_genes %in% rownames(r$pb)))   # fails loudly if a gene is missing
+  r$pb    <- r$pb[shared_genes, , drop = FALSE]
+  r$genes <- shared_genes                            # keep the stored gene list consistent
+  r
+})
+
+# Keep the file identifiers so you can tell the entries apart
+names(res_intersect) <- sub("_pb\\.rds$", "", basename(pb_files))
+
+all(sapply(res_intersect, function(r) identical(rownames(r$pb), shared_genes)))   # want TRUE
+# Now genes match; continue
+
+for (i in seq_along(res_intersect)) res_intersect[[i]]$libsize <- Matrix::colSums(res_intersect[[i]]$pb) # store colsums with "libsize" for normalization later
+```
+
+**OPTION 2:** Look at ALL genes which show up in ANY dataset (res_union); assume missingness implies 0 count, and 0-impute
+
+```{r, eval=FALSE}
+# OPTION 2: Look at ALL genes which show up in ANY dataset; assume missingness == 0 count, and 0-impute
+res_union <- lapply(res_h, function(r) {
+  g <- rownames(r$pb)
+  stopifnot(!anyDuplicated(g))                 # duplicated IDs would be summed below
+
+  # all_genes x file_genes selector: row i has a 1 where all_genes[i] is this file's gene j
+  S <- sparseMatrix(i = match(g, all_genes), j = seq_along(g), x = 1,
+                    dims = c(length(all_genes), length(g)))
+
+  pb_full <- S %*% r$pb                        # genes absent from this file become all-zero rows
+  rownames(pb_full) <- all_genes
+  colnames(pb_full) <- colnames(r$pb)
+
+  r$pb    <- pb_full
+  r$genes <- all_genes
+  r
+})
+
+# Keep the file identifiers so you can tell the entries apart
+names(res_union) <- sub("_pb\\.rds$", "", basename(pb_files))
+
+all(sapply(res_union, function(r) identical(rownames(r$pb), all_genes)))   # want TRUE
+# Now genes match; continue
+
+for (i in seq_along(res_union)) res_union[[i]]$libsize <- Matrix::colSums(res_union[[i]]$pb) # store colsums with "libsize" for normalization later
+```
+
+## Combine into one genes x (organ\|stage\|celltype) matrix
+
+```{r, eval=FALSE}
+combine_atlas <- function(res_x) {
+  pb      <- do.call(cbind, unname(lapply(res_x, `[[`, "pb"))) 
+  ncells  <- unlist(unname(lapply(res_x, `[[`, "ncells")))
+  libsize <- unlist(unname(lapply(res_x, `[[`, "libsize")))
+  stopifnot(identical(names(ncells),  colnames(pb)),
+            identical(names(libsize), colnames(pb)),
+            !anyDuplicated(colnames(pb)))
+  list(pb = pb, ncells = ncells, libsize = libsize)
+}
+
+atlas_intersect <- combine_atlas(res_intersect)
+atlas_union     <- combine_atlas(res_union)
+saveRDS(atlas_intersect, file.path(path_out, "atlas_pseudobulk_all_intersect.rds"))
+saveRDS(atlas_union,     file.path(path_out, "atlas_pseudobulk_all_union.rds"))
+```
+
+# Part 3: Normalization
+
+Choose which atlas pseudobulk (\_intersect or \_union) to work with here; referred to as "atlas" from here.
+
+```{r}
+atlas_pseudobulk_all_intersect <- readRDS(paths$atlas_intersect)
+atlas_pseudobulk_all_union <- readRDS(paths$atlas_union)
+
+atlas <- atlas_pseudobulk_all_union # MODULAR: choose union or intersect atlas
+pb <- atlas$pb
+# pb |> as.matrix() |> View()
+# atlas$libsize
+# colnames(atlas$pb)
+```
+
+Consider:
+
+- Normalization over organ\|stage\|celltype group: calculate Counts Per Million (CPM) or Transcripts Per Million (TPM):
+
+  - CPM: (raw counts / total mapped reads) \*1,000,000
+
+  - TPM: normalizes for sequencing depth and gene length
+
+## CPM
+
+```{r}
+cpm <- t(t(as.matrix(pb)) / atlas$libsize[colnames(pb)]) * 1e6 # counts per million, for each gene within organ|stage|celltype columns
+#cpm
+
+range(colSums(cpm)) # Sanity check: colsums of normalized counts should all be exactly 1 million (they are!)
+```
+
+### Filter Cells
+
+Can filter for \>= 50 cells per category, exclude "Unannotated" cell types. TODO: additional filters?
+
+```{r}
+meta <- data.frame(
+  col      = colnames(pb),
+  organ    = sub("\\|.*", "", colnames(pb)),
+  celltype = sub("^[^|]*\\|[^|]*\\|", "", colnames(pb)),
+  stage    = sub("^[^|]*\\|([^|]*)\\|.*", "\\1", colnames(pb)),
+  ncells   = atlas$ncells[colnames(pb)],
+  libsize  = atlas$libsize[colnames(pb)]
+)
+
+meta$organ_stage <- paste(meta$organ, meta$stage, sep = "|")
+table(meta$stage, meta$organ)
+
+#keep <- meta$ncells >= 50
+#keep <- meta$celltype != "Unannotated"
+keep <- meta$celltype != "Unannotated" & meta$ncells >= 50 # note: 10 vs 100 - difference of one
+table(keep)
+cpm_keep  <- cpm[, keep]
+meta_keep <- meta[keep, ]
+```
+
+### Pool by Cell Type
+
+```{r}
+pool_cpm <- function(cpm, group) {
+  group <- factor(group)
+  ind <- Matrix::sparseMatrix(i = seq_along(group), j = as.integer(group), x = 1,
+                              dims = c(length(group), nlevels(group)),
+                              dimnames = list(colnames(cpm), levels(group)))
+  ind <- t(t(ind) / Matrix::colSums(ind))
+  as.matrix(cpm %*% ind)
+}
+cpm_ct <- pool_cpm(cpm_keep, meta_keep$celltype)
+#cpm_ct
+meta_keep$celltype |> unique()
+```
+
+### Calculate Tau - Cell Type
+
+For each gene, 
+
+```{r}
+tau <- function(x) if (max(x) == 0) NA_real_ else sum(1 - x / max(x)) / (length(x) - 1)
+
+# CPM version (cpm_ct = column-pooled CPM from cpm_keep)
+tau_cpm_ct <- apply(log2(cpm_ct + 1), 1, tau)
+tau_cpm_ct |> head()
+```
+
+## TPM
+
+NOTE: <https://www.arabidopsis.org/download/list?dir=Genes%2FAraport11_genome_release>
+
+Downloaded File "Araport11_GFF3_genes_transposons.20250813.gff.gz" (16 MB) Aug 14, 2025 - error opening Downloaded File "Araport11_GTF_genes_transposons.20241001.gtf.gz" (6 MB) Aug 14, 2025 - worked; use
+
+```{r}
+#BiocManager::install("GenomicFeatures")
+#BiocManager::install("txdbmaker")
+library(GenomicFeatures)
+library(txdbmaker)
+
+# Gene lengths: merged exon length per gene from the Araport11 annotation
+# txdb <- makeTxDbFromGFF("Araport11_GFF3_genes_transposons.20250813.gff", format = "gff3") # ERROR
+txdb <- makeTxDbFromGFF("external/Araport11_GTF_genes_transposons.20241001.gtf", format="gtf")
+
+gene_len <- sum(width(reduce(exonsBy(txdb, by = "gene"))))    # named by gene ID
+which(!rownames(cpm) %in% names(gene_len))                    # ensuring that names are in gtf (they all are)
+
+# Calculate TPM (all cols, from raw counts)
+cnt <- as.matrix(pb)
+len <- gene_len[rownames(cnt)]                 # align lengths to matrix rows by gene ID
+stopifnot(!anyNA(len), all(len > 0))
+
+rpk <- cnt / (len / 1e3)                       # reads per kilobase: each row divided by its gene's length
+tpm <- t(t(rpk) / colSums(rpk)) * 1e6          # scale each column to sum to 1e6
+
+range(colSums(tpm))                            # every column should be exactly 1e6
+stopifnot(identical(colnames(tpm), meta$col))  # meta must line up with the columns of pb
+```
+
+### Filter Cells
+
+```{r}
+# Filter
+#keep <- meta$ncells >= 50
+#keep <- meta$celltype != "Unannotated"
+keep <- !meta$celltype %in% c("Unannotated") & meta$ncells >= 50
+table(keep)
+tpm_keep  <- tpm[, keep]
+meta_keep <- meta[keep, ]
+stopifnot(identical(colnames(tpm_keep), colnames(cpm_keep)))   # same columns as the CPM version
+```
+
+### Pool by Cell Type
+
+```{r}
+# Pool by cell type (pool_cpm works on any matrix; it averages within groups)
+tpm_ct <- pool_cpm(tpm_keep, meta_keep$celltype)
+```
+
+### Calculate Tau - Cell Type
+
+```{r}
+# TPM version (tpm_ct = column-pooled TPM from tpm_keep)
+tau_tpm_ct <- apply(log2(tpm_ct + 1), 1, tau)
+tau_cpm_ct |> head()
+```
+
+## Compare
+
+Ensure tau calculation is similar regardless of normalization method (transcripts per million/counts per million)
+
+```{r}
+#identical(rownames(cpm_ct), rownames(tpm_ct))
+stopifnot(identical(rownames(cpm_ct), rownames(tpm_ct)))
+
+expressed <- rowSums(cpm_ct >= 1) >= 1          # same filter for both versions
+genes_expressed <- rownames(cpm_ct)[expressed]
+cor(tau_cpm_ct[genes_expressed], tau_tpm_ct[genes_expressed], method = "spearman", use = "complete.obs")
+plot(tau_cpm_ct[genes_expressed], tau_tpm_ct[genes_expressed], pch = ".", xlab = "τ (CPM)", ylab = "τ (TPM)")
+```
+
+### Choose TPM (or CPM)
+
+```{r}
+# # Based on normalization method chosen, use corresponding count and pooled_count objs
+# NORM <- "tpm"      # MODULAR: "cpm" or "tpm"
+# norm_counts        <- switch(NORM, cpm = cpm_keep, tpm = tpm_keep)
+# norm_pooled_counts <- pool_cpm(norm_counts, meta_keep$celltype)
+# tau_norm_ct        <- apply(log2(norm_pooled_counts + 1), 1, tau)
+
+# Choose normalization for tau
+tau_norm_ct = tau_tpm_ct      # MODULAR: tau_cpm_ct, tau_tpm_ct # log-transformed tpm by cell type
+
+# Choose normalization for stratified counts, pooled counts
+norm_counts <- tpm_keep       # MODULAR: cpm_keep, tpm_keep
+norm_pooled_counts <- tpm_ct  # MODULAR: tpm_ct, cpm_ct
+```
+
+# Part 4: QC Checks
+
+## QC Check: Is library size proportional to cell count?
+
+Yes; no apparent outliers here
+
+```{r}
+plot(log10(meta_keep$ncells), log10(meta_keep$libsize),
+     xlab = "log10 cells", ylab = "log10 total counts")
+text(log10(meta_keep$ncells), log10(meta_keep$libsize), meta_keep$celltype, cex = 0.5, pos = 3)
+```
+
+## QC Check: Clustering over cell type, organ, stage, release
+
+Is release redundant or creating batch effect?
+
+- 230221: contains all rosette and silique obs.
+
+- 250805: contains all flower and stem obs.
+
+- Both: contain seed and seedling obs. Check these.
+
+```{r}
+library(pheatmap)
+lc   <- log2(norm_counts + 1)                   # log2 of normalized counts per gene group
+expr_2 <- rowSums(norm_counts >= 1) >= 2          # TRUE/FALSE gene is expressed in at least 2 groups
+expr_1 <- rowSums(norm_counts >= 1) >= 1          # NEW: TRUE/FALSE gene is expressed in at least 1 group
+
+# NOTE: threshold of 1 for expression in a single group not met here:
+# norm_counts[which(norm_counts <= 1 & norm_counts > 0)]
+expr_2_low <- rowSums(norm_counts >= 0.1) >= 2      # TRUE/FALSE gene is expressed in at least 2 groups
+expr_1_low <- rowSums(norm_counts >= 0.1) >= 1      # NEW: TRUE/FALSE gene is expressed in at least 1 group
+
+expr <- expr_1 # for tau, we care about genes that may be expressed in only a single cell type.
+
+#rowSums(norm_counts[order(rowSums(norm_counts)),]) |> View()
+#rowSums(norm_counts)
+# cbind(rowSums(norm_counts), norm_counts) |> View()
+
+# How many genes are being filtered out?
+print(paste0(sum(expr_1), " of ", dim(norm_counts)[[1]], " genes expressed in 1+ groups"))
+print(paste0(sum(expr_2), " of ", dim(norm_counts)[[1]], " genes expressed in 2+ groups"))
+
+cors <- cor(lc[expr, ], method = "spearman")
+# Release batch per column (cbind order matches res_union)
+release <- rep(sapply(res_union, function(r) r$info$release),
+               sapply(res_union, function(r) ncol(r$pb)))[keep]
+
+ann <- data.frame(organ = meta_keep$organ, celltype = meta_keep$celltype, 
+                  stage = meta_keep$stage, release = release, row.names = colnames(cors))
+
+#ann |> dplyr::arrange(release, organ) |> View()
+ann |> dplyr::group_by(organ, stage, release) |> dplyr::count()
+```
+
+See clustering of release, cell type, and organ
+
+- **Release:** ok to omit?
+  - separation of seed clusters across BOTH release and stage (0d vs 1.25d), so release redundant here.
+  - separation of seedling clusters by NEITHER release or stage (3d 6d 12d)
+
+```{r, fig.width=15, fig.height=10}
+pheatmap(cors, annotation_col = ann, annotation_row = ann,
+         show_rownames = TRUE, show_colnames = FALSE)
+```
+
+Takeaway: organ and stage dominate, cell type is secondary, and release doesn’t override organ
+
+organ_stage and cell type:
+
+```{r, fig.width=15, fig.height=10}
+ann <- data.frame(organ_stage = meta_keep$organ_stage, celltype = meta_keep$celltype,
+                  row.names = colnames(cors))
+pheatmap(cors, annotation_col = ann, annotation_row = ann,
+         show_rownames = TRUE, show_colnames = FALSE)
+```
+
+Singletons:
+
+```{r, eval=FALSE}
+meta_keep[meta_keep$col %in% c("flower|42d|Vascular", "seed|0d|Seed coat"),
+          c("col", "ncells", "libsize")]
+```
+
+Is seed\|1.25d being led by storage proteins?
+
+```{r, eval=FALSE}
+s <- grep("^seed\\|125d", colnames(norm_counts))
+d <- log2(rowMeans(norm_counts[, s]) + 1) - log2(rowMeans(norm_counts[, -s]) + 1)
+head(sort(d, decreasing = TRUE), 20)    # are these storage proteins?
+```
+
+```{r}
+cpm_ct_log <- pool_cpm(log2(norm_counts + 1), meta_keep$celltype)   # average on the log scale
+# and a version with seed|125d excluded
+```
+
+```{r}
+sort(table(meta_keep$celltype))
+```
+
+## QC Check: Composition
+
+Seed\|125d group is not dominating - the block isn’t an artifact of a few huge genes squeezing everything else down. TMM or dominant-gene removal is unnecessary/optional.
+
+```{r}
+cnt <- as.matrix(pb[, keep])                               # raw counts, filtered columns
+
+frac10 <- apply(cnt, 2, function(x) sum(sort(x, decreasing = TRUE)[1:10]) / sum(x))
+boxplot(frac10 ~ meta_keep$organ_stage, las = 2, ylab = "fraction of counts in top 10 genes")
+
+# which genes dominate the 125d columns?
+s125 <- grepl("^seed\\|125d", colnames(cnt))
+head(sort(rowSums(cnt[, s125]) / sum(cnt[, s125]), decreasing = TRUE), 10)
+```
+
+## Within-context tau (TODO)
+
+```{r, eval=FALSE}
+tau <- function(x) if (max(x) == 0) NA_real_ else sum(1 - x / max(x)) / (length(x) - 1)
+
+lc  <- log2(norm_counts + 1)
+ctx <- split(seq_len(ncol(lc)), meta_keep$organ_stage)
+ctx <- ctx[sapply(ctx, length) >= 4]              # τ is too coarse with only a few cell types
+tau_within <- rowMeans(sapply(ctx, function(i) apply(lc[, i, drop = FALSE], 1, tau)),
+                       na.rm = TRUE)
+
+# organ breadth, to use as a covariate in the partial correlations
+n_ctx <- rowSums(sapply(split(seq_len(ncol(norm_counts)), meta_keep$organ_stage),
+                        function(i) rowMeans(norm_counts[, i, drop = FALSE]) >= 1))
+```
+
+## Check known markers
+
+Pulling 5-10 genes that are known to be associated with a particular cell type, and show in which cell types these genes rank highest.
+
+```{r}
+markers <- c(MIOX1 = "AT1G14520",   # silique
+             SUC2 = "AT1G22710",    # phloem companion
+             FAMA = "AT3G24140",    # guard cell
+             XCP2 = "AT1G20850",    # xylem
+             IRX3 = "AT5G17420",    # xylem
+             UMAMIT11 = "AT2G40900",# procambium
+             LHB1B1 = "AT2G34430",  # mesophyll
+             GL1  = "AT3G27920",    # trichome       # NOTE: This only appears in the union dataset! Very low count
+             EXPA7 = "AT1G12560")   # root hair      # NOTE: This only appears in the union dataset! Very low count
+markers <- markers[markers %in% rownames(norm_pooled_counts)]
+
+marker_log2_pooled_counts <- log2(norm_pooled_counts[markers, ] + 1)
+#View(marker_log2_pooled_counts)
+
+# pheatmap(marker_log2_pooled_counts, labels_row = names(markers),
+#          cluster_rows = FALSE, scale = "row")
+
+pheatmap(marker_log2_pooled_counts, labels_row = names(markers), cluster_rows=FALSE)
+```
+
+Does not align with expectations.
+
+-   SUC2 should not be expressed in **trichome**, and should exclusively be expressed in **phloem**
+
+-   FAMA is found in **guard** cells as expected, but should not be found in **tapetum**
+
+Some of this could be explained with organ-level aggregation
+
+## Check genes in paper
+
+-   MIOX1 - "high expression of this gene was restricted to the silique dataset and was enriched within individual subclusters of this organ" **aligns well**
+
+-   MIOX2, MIOX4 and MIOX5 were "all enriched for distinct and separate cell types within siliques"
+
+```{r}
+markers <- c(MIOX1 = "AT1G14520",   # silique - "high expression of this gene was restricted to the silique dataset and was enriched within individual subclusters of this organ"
+             MIOX2 = "AT2G19800",
+             MIOX4 = "AT4G26260",
+             MIOX5 = "AT5G56640",   # siliqe
+             SUC2 = "AT1G22710",    # phloem
+             FAMA = "AT3G24140"     # guard cell
+             
+             ) 
+
+markers <- markers[markers %in% rownames(norm_pooled_counts)]
+
+marker_log2_pooled_counts <- log2(norm_pooled_counts[markers, ] + 1)
+#View(marker_log2_pooled_counts)
+
+# pheatmap(marker_log2_pooled_counts, labels_row = names(markers),
+#          cluster_rows = FALSE, scale = "row")
+
+pheatmap(marker_log2_pooled_counts, labels_row = names(markers), cluster_rows=FALSE)
+```
+
+## CHECK: Label Swaps?
+
+```{r}
+obj  <- readRDS(file.path(path_in, "GSE226097_stem_250805.rds"))
+cnts <- tryCatch(GetAssayData(obj, assay = "RNA", layer = "counts"),
+                 error = function(e) GetAssayData(obj, assay = "RNA", slot = "counts"))
+identical(rownames(obj@meta.data), colnames(cnts))     # must be TRUE
+
+for (s in c("Phloem", "Xylem", "Cambium", "Guard")) {   # sets from check_hits.R
+  g   <- intersect(sets[[s]], rownames(cnts))
+  det <- sapply(split(seq_len(ncol(cnts)), obj$CellType),
+                function(i) mean(Matrix::rowMeans(cnts[g, i, drop = FALSE] > 0)))
+  cat(s, ":\n"); print(sort(round(det, 3), decreasing = TRUE))
+}
+
+cols <- c("stem|37d|Trichome", "stem|37d|Phloem", "stem|37d|Xylem", "stem|37d|Cambium",
+          "seedling|3d|Trichoblast", "seedling|3d|Phloem", "flower|42d|Tapetum", "flower|42d|Pollen")
+lapply(setNames(cols, cols), function(cn) round(sort(score[cn, ], decreasing = TRUE)[1:3], 2))
+
+tg <- intersect(sets[["Tapetum"]], rownames(z))
+round(z[tg, meta_keep$organ_stage == "flower|42d"], 1)
+```
+
+## CHECK: atlas dimensions
+confirms every atlas column equals the raw sum of the cells carrying that label in the file
+
+```{r}
+verify_atlas <- function(f, atlas, label_map) {
+  info <- parse_name(f); obj <- readRDS(f)
+  cnts <- tryCatch(GetAssayData(obj, assay = "RNA", layer = "counts"),
+                   error = function(e) GetAssayData(obj, assay = "RNA", slot = "counts"))
+  stopifnot(identical(rownames(obj@meta.data), colnames(cnts)))
+  lab <- trimws(as.character(obj@meta.data$CellType))
+  hit <- lab %in% names(label_map); lab[hit] <- unname(label_map[lab[hit]])
+  out <- do.call(rbind, lapply(sort(unique(lab)), function(l) {
+    col <- paste(info$organ, info$stage, l, sep = "|")
+    ref <- Matrix::rowSums(cnts[, lab == l, drop = FALSE])
+    ok  <- col %in% colnames(atlas$pb)
+    data.frame(file = basename(f), column = col, in_atlas = ok,
+      counts_match  = ok && isTRUE(all.equal(as.numeric(atlas$pb[names(ref), col]), as.numeric(ref))),
+      ncells_match  = ok && atlas$ncells[col] == sum(lab == l),
+      libsize_match = ok && isTRUE(all.equal(as.numeric(atlas$libsize[col]), sum(ref))))
+  }))
+  rm(obj, cnts); gc(); out
+}
+res_check <- do.call(rbind, lapply(files, verify_atlas, atlas = atlas_union, label_map = label_map))
+subset(res_check, !(counts_match & ncells_match & libsize_match))   # want zero rows
+```
+
+## CHECK:
+how clusters map to labels in flower
+```{r}
+obj <- readRDS(file.path(path_in, "GSE226097_flower_250805.rds"))
+cnts <- GetAssayData(obj, assay = "RNA", layer = "counts")
+table(obj$seurat_clusters, obj$CellType)        # does each cluster carry exactly one label?
+
+tap <- intersect(c("AT1G01280","AT1G02050","AT1G62940","AT1G69500",
+                   "AT2G16910","AT3G11980","AT4G34850","AT4G35420"), rownames(cnts))
+cl  <- obj$seurat_clusters
+det <- sapply(split(seq_len(ncol(cnts)), cl),
+              function(i) mean(Matrix::rowMeans(cnts[tap, i, drop = FALSE] > 0)))
+lab <- tapply(as.character(obj$CellType), cl, function(x) names(which.max(table(x))))
+d <- data.frame(cluster = names(det), label = lab[names(det)], tapetum_det = round(det, 3),
+                n = as.integer(table(cl)[names(det)]))
+d[order(-d$tapetum_det), ] |> dplyr::arrange(as.numeric(cluster)) |> print()
+```
+
+FROM CLAUDE:
+The pipeline is fine. The deposited labels in the flower object disagree with tapetum marker expression. The table shows that CellType is assigned one label per cluster, with no cluster carrying more than one. So an error would be a cluster-to-name mapping error inside the object, which your code can’t create or fix.
+
+What the two outputs show
+Cluster 8 carries the tapetum signal. It is labeled Pollen and has 410 nuclei. The 8 tapetum genes are detected in 21% of those nuclei on average. The next highest cluster is 7 (Gynoecium) at 7.6%.
+The two Tapetum-labeled clusters don’t carry it. Cluster 5 (686 nuclei) is at 1.9% and cluster 11 (52 nuclei) is at 1.4%. That is as low as Vascular (1.2%) or Epidermal (2.9%).
+This matches your pseudobulk result, where the Tapetum set peaked in the Pollen column and the Pollen set peaked in the Tapetum column. Together with the first heatmap, this makes the flower label problem solid: the signal is in the object itself.
+Clusters 0, 1 and 2 are Unknown (about 7,000 of 11,888 nuclei, 59%), so most of flower carries no label at all.
+
+The most consistent reading is that the names for cluster 8 and clusters 5 and 11 are exchanged, so cluster 8 is tapetum and clusters 5 and 11 are male gametophyte tissue. I’m inferring that from 8 genes plus the 4-gene Pollen set. The top differentially expressed genes of clusters 5, 8 and 11 would confirm or refute it.
+
+## AUDIT
+
+```{R}
+cluster_audit <- function(f, sets, label_map, min_genes = 10) {
+  obj  <- readRDS(f)
+  cnts <- tryCatch(GetAssayData(obj, assay = "RNA", layer = "counts"),
+                   error = function(e) GetAssayData(obj, assay = "RNA", slot = "counts"))
+  cl  <- as.character(obj$seurat_clusters)
+  lab <- trimws(as.character(obj$CellType))
+  hit <- lab %in% names(label_map); lab[hit] <- unname(label_map[lab[hit]])
+  g   <- factor(cl)
+  ind <- Matrix::sparseMatrix(i = seq_along(g), j = as.integer(g), x = 1,
+                              dims = c(length(g), nlevels(g)), dimnames = list(NULL, levels(g)))
+  pb  <- as.matrix(cnts %*% ind)
+  lc  <- log2(t(t(pb) / colSums(pb)) * 1e6 + 1)
+  lc  <- lc[apply(lc, 1, sd) > 0, , drop = FALSE]
+  z   <- (lc - rowMeans(lc)) / apply(lc, 1, sd)                 # z across clusters
+  sets <- sets[sapply(sets, function(s) length(intersect(s, rownames(z)))) >= min_genes]
+  sc  <- sapply(sets, function(s) colMeans(z[intersect(s, rownames(z)), , drop = FALSE]))
+  lab_cl <- tapply(lab, cl, function(x) names(which.max(table(x))))[rownames(sc)]
+  data.frame(file = basename(f), cluster = rownames(sc), label = lab_cl,
+             n = as.integer(table(cl)[rownames(sc)]),
+             best_set = colnames(sc)[max.col(sc, ties.method = "first")],
+             best_z = round(apply(sc, 1, max), 2),
+             own_z  = round(sc[cbind(seq_len(nrow(sc)), match(lab_cl, colnames(sc)))], 2))
+}
+audit <- do.call(rbind, lapply(files, cluster_audit, sets = sets, label_map = label_map))
+audit[audit$label != audit$best_set & audit$label != "Unannotated", ] |> print()
+```
+From paper:
+**Identification of unique cell population marker genes** First, we identified marker genes for individual clusters of each tissue type (that is, for 183 clusters) using the FindAllMarkers function of Seurat (adjusted P$<$0.0005, average log2(fold change)$>$2). We then checked whether these cluster marker genes are highly expressed in other organs using pseudobulk expression data of each cluster. A marker gene candidate was removed when (1) its normalized expression level in the target cluster was not more than fourfold higher than that in any other clusters in the other organs or (2) the log2 TPM value of the gene was higher than five in any clusters in the other organs. In this way, we removed genes that are cell-type-specific in a particular organ but are also expressed in other organs. In this analysis, we defined organs in the following way: imbibed and germinating seeds (0 days and 1.25 days), seedlings (3 days, 6 days and 12 days), rosettes (21 days and 30 days), stems, flowers and siliques.
+
+
+For flower 5/8/11, seedling_3d 5/9, stem 8/9 and seed_125d 10, run FindMarkers (or FindAllMarkers on the cluster identity) and read the top 20 genes against known biology. Then compare with the authors’ Supplementary Table 2 and their web portal. If the portal shows the same cluster→label assignments, it is their labeling and not your code
+
+# Part 5: Tau Calculations
+
+### Pooled by Cell 
+
+- (above, tau_cpm_ct and tau_tpm_ct)
+
+```{r}
+#tau_norm_ct
+
+
+```
+
+### Within-Context
+
+### Pooled with Organ Breadth Covar

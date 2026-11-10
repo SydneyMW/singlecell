@@ -1,0 +1,228 @@
+---
+title: "02 Atlas QC: pseudobulk, harmonization and normalization"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+**Reads** (run the scripts first): `data/intermediate/atlas/atlas_normalized.rds` and `atlas_pseudobulk_all_<atlas_choice>.rds` (scripts 01 and 02).
+**Writes:** figures only, as `figures/02_<chunk>-N.png`.
+
+The chunks that reopen raw Seurat files from the shared drive (read only) run only when `run_raw_object_checks <- TRUE` in `config.R`.
+
+```{r setup, include=FALSE}
+source(here::here("config.R"))
+setup_rmd("02")
+library(pheatmap)
+require_inputs(paths$atlas_normalized, paths$atlas_union)
+atlas_normalized <- readRDS(paths$atlas_normalized)
+atlas            <- readRDS(switch(atlas_choice, union = paths$atlas_union, intersect = paths$atlas_intersect))
+pseudobulk_counts      <- atlas$pb
+column_metadata        <- atlas_normalized$column_metadata
+keep_column            <- column_metadata$keep
+column_metadata_kept   <- column_metadata[keep_column, ]
+normalized_counts      <- atlas_normalized$normalized_kept
+log2_normalized        <- log2(normalized_counts + 1)
+gene_expression_filter <- atlas_normalized$gene_expression_filter
+```
+
+# Gene filters and column filter
+
+```{r filter_summary}
+table(base_keep = column_metadata$base_keep, suspect = column_metadata$is_suspect)
+table(keep_column)
+colSums(atlas_normalized$gene_filters)
+c(total_genes = nrow(normalized_counts))
+```
+
+**Gene expression filters.** The filter decides which genes enter the heatmaps and marker scoring. It is defined on normalized counts per organ\|stage\|celltype column, so a CPM or TPM cutoff corresponds to different raw counts in shallow vs deep columns. A filter requiring expression in 2 or more columns removes cell-type-specific genes (the very genes tau is meant to find), so the 1-column filter is the working default.
+
+# Pseudobulk and combined-atlas checks (raw objects)
+
+## QC: cell order and library suffixes in a raw object
+
+**Question.** Are the library suffixes on barcodes (-1_1, -1_2, ...) distinguishing libraries (technical splits), and does meta.data order equal count-matrix order? Both are assumptions of the pseudobulk step.
+
+**Result so far.** Suffixes appear to be technical library splits (bare barcodes reappear across libraries at a very low rate, about 0.13%). Cell order verified identical on stem. Rerun on any file by changing `qc_file`.
+
+```{r qc_library_suffix_and_cell_order, eval=run_raw_object_checks}
+qc_file <- file.path(dir_atlas_raw, "GSE226097_flower_250805.rds")
+loaded <- read_seurat_counts(qc_file)
+
+identical(rownames(loaded$seurat_object@meta.data), colnames(loaded$counts))   # must be TRUE
+
+library_suffix <- sub(".*_", "", colnames(loaded$counts))
+table(library_suffix)
+table(library_suffix, loaded$seurat_object@meta.data[[LABEL_COLUMN]])
+
+bare_barcode <- sub("_[0-9]+$", "", colnames(loaded$counts))
+mean(duplicated(bare_barcode))     # > 0 means the suffix is distinguishing libraries
+rm(loaded); gc()
+```
+
+## QC: atlas columns equal raw per-label sums
+
+**Question.** Does every atlas column equal the raw sum of the cells carrying that (harmonized) label in the original file? This is the direct test that the pseudobulk, harmonization and union steps did not scramble labels.
+
+**Result so far.** Not yet reported. Expected: zero rows returned. Requires the union atlas (an intersect atlas lacks some genes); loads each raw file once.
+
+```{r qc_atlas_matches_raw_counts, eval=run_raw_object_checks}
+verify_atlas_against_raw <- function(file_path, atlas, label_map) {
+  file_info <- parse_name(file_path)
+  loaded <- read_seurat_counts(file_path)
+  stopifnot(identical(rownames(loaded$seurat_object@meta.data), colnames(loaded$counts)))
+
+  labels <- trimws(as.character(loaded$seurat_object@meta.data[[LABEL_COLUMN]]))
+  is_mapped <- labels %in% names(label_map)
+  labels[is_mapped] <- unname(label_map[labels[is_mapped]])
+
+  per_label_results <- do.call(rbind, lapply(sort(unique(labels)), function(label) {
+    column_name <- paste(file_info$organ, file_info$stage, label, sep = "|")
+    reference_sums <- Matrix::rowSums(loaded$counts[, labels == label, drop = FALSE])
+    in_atlas <- column_name %in% colnames(atlas$pb)
+    data.frame(
+      file          = basename(file_path),
+      column        = column_name,
+      in_atlas      = in_atlas,
+      counts_match  = in_atlas && isTRUE(all.equal(as.numeric(atlas$pb[names(reference_sums), column_name]),
+                                                   as.numeric(reference_sums))),
+      ncells_match  = in_atlas && atlas$ncells[column_name] == sum(labels == label),
+      libsize_match = in_atlas && isTRUE(all.equal(as.numeric(atlas$libsize[column_name]), sum(reference_sums)))
+    )
+  }))
+  rm(loaded); gc()
+  per_label_results
+}
+
+atlas_union_for_check <- readRDS(paths$atlas_union)
+atlas_check_results <- do.call(rbind, lapply(list_atlas_files(), verify_atlas_against_raw,
+                                             atlas = atlas_union_for_check, label_map = label_map))
+subset(atlas_check_results, !(counts_match & ncells_match & libsize_match))   # want zero rows
+```
+
+# A. Structure and depth
+
+## QC: how many nuclei are unannotated, and what does the 50-cell filter remove?
+
+**Question.** How much of each file carries no label, and which columns does the filter drop?
+
+**Result so far.** Flower is about 59% Unannotated (clusters 0, 1 and 2 are Unknown: about 7,000 of 11,888 nuclei), so most of flower carries no label at all.
+
+```{r qc_unannotated_fraction_and_dropped_columns}
+unannotated_summary <- do.call(rbind, lapply(split(column_metadata, column_metadata$context), function(context_rows) {
+  data.frame(context = context_rows$context[1],
+             total_cells = sum(context_rows$n_cells),
+             unannotated_cells = sum(context_rows$n_cells[context_rows$celltype == "Unannotated"]),
+             fraction_unannotated = round(sum(context_rows$n_cells[context_rows$celltype == "Unannotated"]) /
+                                          sum(context_rows$n_cells), 3))
+}))
+unannotated_summary
+
+dropped_columns <- column_metadata[!keep_column, c("column_name", "n_cells")]
+dropped_columns$reason <- ifelse(column_metadata$celltype[!keep_column] == "Unannotated", "Unannotated", "fewer than 50 cells")
+dropped_columns
+
+hist(log10(column_metadata$n_cells), breaks = 30, xlab = "log10 nuclei per column", main = "")
+abline(v = log10(minimum_cells_per_column), lty = 2)
+```
+
+## QC: harmonized labels per context
+
+**Question.** After harmonization, which labels does each organ\|stage carry? Singletons and stray labels show up here.
+
+```{r qc_labels_per_context}
+split(column_metadata$celltype, column_metadata$context)
+sort(table(column_metadata_kept$celltype))
+```
+
+## QC: is library size proportional to cell count?
+
+**Result so far.** Yes; no apparent outliers.
+
+```{r qc_library_size_vs_cell_count}
+plot(log10(column_metadata_kept$n_cells), log10(column_metadata_kept$library_size),
+     xlab = "log10 nuclei", ylab = "log10 total counts")
+text(log10(column_metadata_kept$n_cells), log10(column_metadata_kept$library_size),
+     column_metadata_kept$celltype, cex = 0.5, pos = 3)
+```
+
+## QC: singleton columns
+
+**Question.** Are the two columns that cluster alone (flower Vascular, seed 0d Seed coat) simply tiny?
+
+```{r qc_singleton_columns}
+column_metadata_kept[column_metadata_kept$column_name %in% c("flower|42d|Vascular", "seed|0d|Seed coat"),
+                     c("column_name", "n_cells", "library_size")]
+```
+
+# B. Batch (release) and composition
+
+## QC: does clustering follow organ, stage, cell type, or release?
+
+**Question.** Is release (230221 vs 250805) a batch effect? 230221 holds all rosette and silique columns; 250805 holds all flower and stem columns; both releases contribute seed and seedling columns.
+
+**Result so far.** Organ and stage dominate, cell type is secondary, and release does not override organ. Seed clusters separate by both release and stage (0 d vs 125 d), so release is redundant with stage there. Seedling clusters separate by neither release nor stage (3 d, 6 d, 12 d). Release is confounded with organ, stage and label granularity (250805 files have finer labels), so it cannot be separated cleanly.
+
+```{r qc_column_correlation_heatmaps, fig.width=15, fig.height=10}
+column_correlations <- cor(log2_normalized[gene_expression_filter, ], method = "spearman")
+
+column_release <- column_metadata_kept$release   # from the pseudobulk file names (stage 02)
+
+annotation_with_release <- data.frame(organ = column_metadata_kept$organ,
+                                      celltype = column_metadata_kept$celltype,
+                                      stage = column_metadata_kept$stage,
+                                      release = column_release,
+                                      row.names = colnames(column_correlations))
+dplyr::count(annotation_with_release, organ, stage, release)
+
+pheatmap(column_correlations, annotation_col = annotation_with_release, annotation_row = annotation_with_release,
+         show_rownames = TRUE, show_colnames = FALSE)
+
+annotation_with_context <- data.frame(context = column_metadata_kept$context,
+                                      celltype = column_metadata_kept$celltype,
+                                      row.names = colnames(column_correlations))
+pheatmap(column_correlations, annotation_col = annotation_with_context, annotation_row = annotation_with_context,
+         show_rownames = TRUE, show_colnames = FALSE)
+```
+
+## QC: is the seed 1.25 d block driven by storage proteins?
+
+**No classic storage proteins appear.** The cruciferins (CRU1 AT5G44120, CRU2 AT1G03880, CRU3 AT4G28520), 2S albumins (such as AT4G27140) and oleosins (such as AT4G25140) aren’t in the top 20. Storage mRNAs are most abundant in dry seed and decline during germination, which fits.
+
+| Gene | Likely identity | Role |
+|------------------------|------------------------|------------------------|
+| AT5G03860 | MLS, malate synthase | glyoxylate cycle, lipid mobilization |
+| AT3G21720 | ICL, isocitrate lyase | glyoxylate cycle, lipid mobilization |
+| AT4G36880 | CP1, cysteine protease | germination |
+| AT1G75830 | PDF1.1, defensin |  |
+| AT5G05290 | EXPA2, expansin | seed germination |
+| AT2G26040 | PYL2, ABA receptor | ABA signaling |
+| AT2G40220 | ABI4, AP2 transcription factor | ABA signaling |
+| AT5G44310 | LEA family protein | late embryogenesis abundant |
+| AT3G15670 | putative LEA protein | late embryogenesis abundant |
+
+```{r qc_seed_125d_storage_proteins}
+seed_125d_columns <- grep("^seed\\|125d", colnames(normalized_counts))
+difference_from_other_columns <- log2(rowMeans(normalized_counts[, seed_125d_columns]) + 1) -
+                                 log2(rowMeans(normalized_counts[, -seed_125d_columns]) + 1)
+head(sort(difference_from_other_columns, decreasing = TRUE), 20)   # are these seed storage proteins?
+```
+
+## QC: composition (do a few huge genes dominate any context?)
+
+**Result so far.** The seed 125 d block is not an artifact of a few huge genes squeezing everything else down; its top-10 gene fraction is the lowest of the contexts. TMM or dominant-gene removal is unnecessary.
+
+```{r qc_composition_top_genes}
+raw_counts_kept <- as.matrix(pseudobulk_counts[, keep_column])
+
+top10_fraction <- apply(raw_counts_kept, 2, function(column_counts) {
+  sum(sort(column_counts, decreasing = TRUE)[1:10]) / sum(column_counts)
+})
+boxplot(top10_fraction ~ column_metadata_kept$context, las = 2, ylab = "fraction of counts in top 10 genes")
+
+# Which genes dominate the 125 d columns?
+seed_125d_raw_columns <- grepl("^seed\\|125d", colnames(raw_counts_kept))
+head(sort(rowSums(raw_counts_kept[, seed_125d_raw_columns]) / sum(raw_counts_kept[, seed_125d_raw_columns]),
+          decreasing = TRUE), 10)
+```
