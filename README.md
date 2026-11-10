@@ -5,6 +5,138 @@ The project combines the Lee et al. 2025 Arabidopsis single-cell atlas (GSE22609
 - **Stage A** is an unsigned enrichment test per cell type and acts as a gate.
 - **Stage B** is a signed polygenic climate score per plot, computed for the cell types that pass.
 
+## Score calculation
+
+### Step 1: Cell-type weights (`scripts/06_celltype_weights.R`)
+
+```math
+W_{gc} = \tau_g \times \frac{x_{gc}}{\sum_{c'} x_{gc'}}
+```
+
+where
+
+- $`W_{gc}`$: weight of gene $`g`$ for cell type $`c`$, between 0 and 1. Because the shares sum to 1, $`\sum_c W_{gc} = \tau_g`$: tau sets a gene's total weight, and the share splits it among cell types.
+- $`\tau_g`$: tau of gene $`g`$, its specificity across cell types (defined below). 0 means evenly expressed; 1 means expressed in one cell type only.
+- $`x_{gc}`$: expression of gene $`g`$ in cell type $`c`$ (TPM), the mean of the kept organ|stage columns of that cell type (`pooling_choice = "mean_tpm"`).
+- $`\sum_{c'} x_{gc'}`$: the gene's total expression over all cell types $`c'`$, so $`x_{gc}`$ divided by it is the share of the gene's expression in cell type $`c`$.
+
+Tau (Yanai et al. 2005):
+
+```math
+y_{gc} = \log_2(x_{gc} + 1), \qquad \hat{y}_{gc} = \frac{y_{gc}}{\max_{c'} y_{gc'}}, \qquad \tau_g = \frac{\sum_{c=1}^{n_{ci}} \left(1 - \hat{y}_{gc}\right)}{n_{ci} - 1}
+```
+
+where
+
+- $`y_{gc}`$: cell-type expression, the log-scale expression of gene $`g`$ in cell type $`c`$.
+- $`\hat{y}_{gc}`$: scaled expression, $`y_{gc}`$ divided by the gene's maximum over cell types, so the gene's top cell type is 1.
+- $`n_{ci}`$: number of cell types in the profile (23 with the suspect columns included, 17 without).
+- $`\tau_g`$: cell-type specificity, between 0 and 1; set to missing when the gene has no expression ($`\max_{c'} y_{gc'} = 0`$).
+- A gene receives a weight only if its maximum TPM in some cell type is at least 1 (`minimum_expression_tpm`). Otherwise $`W_{gc} = 0`$.
+
+### Step 2: Gene association with temperature (`scripts/05_gea_calibrate.R`, `scripts/07_gene_lead_snps.R`)
+
+For SNP $`i`$ with LFMM p-value $`p_i`$ and effect size $`\beta_i`$, the signed, calibrated z-score is
+
+```math
+z_i = \operatorname{sign}(\beta_i)\, \Phi^{-1}\!\left(1 - \frac{p_i}{2}\right), \qquad \lambda = \frac{\operatorname{median}_i\left(z_i^2\right)}{0.455}, \qquad z_i^{\mathrm{cal}} = \frac{z_i}{\sqrt{\lambda}}
+```
+
+For gene $`g`$, take its lead SNP and rank it among genes with a similar number of SNPs:
+
+```math
+L_g = \max_{i \in g} \left| z_i^{\mathrm{cal}} \right|, \qquad S_g = \frac{\text{rank of } L_g \text{ within its SNP-count group}}{\text{number of genes in that group}}
+```
+
+where
+
+- $`p_i`$: raw LFMM p-value for SNP $`i`$ (floored at $`10^{-300}`$).
+- $`\beta_i`$: LFMM effect size, the change in allele frequency per 1 SD of BIO1; its sign refers to the tracked allele.
+- $`\Phi^{-1}`$: inverse of the standard normal distribution function.
+- $`\lambda`$: genome-wide inflation factor (2.09 in the BIO1 scan); 0.455 is the median of a $`\chi^2_1`$ distribution.
+- $`z_i^{\mathrm{cal}}`$: calibrated z-score; positive means the tracked allele rose at warmer sites.
+- $`i \in g`$: SNPs within gene $`g`$'s body plus or minus 1 kb (`gene_flank_bp`).
+- $`L_g`$: strength of gene $`g`$'s lead SNP (the SNP with the largest $`|z^{\mathrm{cal}}|`$).
+- $`S_g`$: association percentile of gene $`g`$, from 0 to 1 (0.5 is an average gene). The SNP-count groups are the deciles of SNPs per gene; ties get the average rank.
+
+### Step 3: Cell-type enrichment filter, Stage A (`scripts/08_stage_a_enrichment.R`)
+
+```math
+E_c = \frac{\sum_g W_{gc}\, S_g}{\sum_g W_{gc}}
+```
+
+where
+
+- $`E_c`$: the Stage A statistic for cell type $`c`$, a weighted mean percentile; 0.5 means no enrichment.
+- $`W_{gc}`$: gene weight from Step 1.
+- $`S_g`$: gene association percentile from Step 2.
+- $`\sum_g`$: sum over all genes that have both a weight and at least one mapped SNP.
+- $`\sum_g W_{gc}`$: total weight, so $`E_c`$ is comparable between cell types with different numbers of genes.
+
+**Permutation p-values and Benjamini–Hochberg correction.** With $`B = 10{,}000`$ permutations, $`E_c^{(b)}`$ is the statistic recomputed after permutation $`b`$. The weights are held fixed and the $`S_g`$ values are moved in one of two ways:
+
+- **matched null:** shuffled within quartiles of the gene's maximum expression across cell types;
+- **circular null:** the genome-ordered vector is rotated by a random offset, which keeps local LD and tandem-gene correlation intact.
+
+```math
+p_c = \frac{1 + \#\left\{ b : E_c^{(b)} \ge E_c \right\}}{B + 1}
+```
+
+Separately for each null, sort the $`m`$ p-values as $`p_{(1)} \le \dots \le p_{(m)}`$ and compute
+
+```math
+q_{(k)} = \min\!\left(1,\; \min_{j \ge k} \frac{m}{j}\, p_{(j)}\right)
+```
+
+where
+
+- $`p_c`$: one-sided empirical p-value for cell type $`c`$; the smallest possible value is $`1/(B+1)`$.
+- $`\#\{\cdot\}`$: number of permutations satisfying the condition.
+- $`m`$: number of cell types tested (23 with the suspect columns included, 17 without).
+- $`q_{(k)}`$: Benjamini–Hochberg adjusted value of the $`k`$-th smallest p-value.
+
+A cell type passes Stage A if $`q \le 0.05`$ under **both** nulls (`significant_q`). A relaxed, exploratory set uses $`q \le 0.25`$ under both (`relaxed_q`). Only selected cell types are carried into Stage B; $`E_c`$ itself does not appear in the Stage B formula.
+
+### Step 4: Polygenic climate score, Stage B (`scripts/10_stage_b_scores.R`)
+
+For cell type $`c`$ and plot $`j`$:
+
+```math
+PS_{j,c} = \frac{\sum_g W'_{gc}\, z_g\, \Delta p_{jg}}{\sum_g W'_{gc}}, \qquad \Delta p_{jg} = p_{jg} - p^0_g, \qquad W'_{gc} = \frac{W_{gc}}{n_{b(g)}}
+```
+
+where
+
+- $`PS_{j,c}`$: Stage B score of plot $`j`$ for cell type $`c`$, computed for the cell types selected by Stage A.
+- $`W_{gc}`$: gene weight from Step 1.
+- $`W'_{gc}`$: weight after splitting each LD block's weight across its genes (`one_lead_snp_per_block = TRUE`). $`b(g)`$ is the LD block of gene $`g`$'s lead SNP, and $`n_{b(g)}`$ is the number of genes whose lead SNP falls in that block.
+- $`z_g`$: signed calibrated z-score of the lead SNP, oriented to the tracked allele (the grant's $`S_{\text{cold-warm}}`$). With one lead SNP per block, every gene in a block uses the block's strongest lead SNP.
+- $`\Delta p_{jg}`$: change in frequency of the tracked allele at that SNP in plot $`j`$ from the founders, which is the LFMM response. $`p_{jg}`$ is the observed frequency in the plot's last sequenced generation (un-switched hapFIRE frequencies) and $`p^0_g`$ the founder (seed mix) frequency.
+- $`\sum_g`$: genes with a weight and a lead SNP present in the frequency data (all 27,086 lead SNPs are present).
+- $`\sum_g W'_{gc}`$: total weight, so scores are comparable between cell types.
+
+**Accession version** (not implemented): replace $`\Delta p_{jg}`$ by $`d_{ag} - 2 f_g`$, where $`d_{ag}`$ is the dosage (0, 1 or 2 copies) of the tracked allele in accession $`a`$ and $`f_g`$ is that allele's frequency in the reference panel.
+
+**Summary over cell types**, with $`P`$ the set of selected cell types (computed for each rule: all, significant, relaxed):
+
+```math
+PRS_j = \frac{1}{|P|} \sum_{c \in P} PS_{j,c}
+```
+
+**Genome-wide reference and cell-type-specific score.** Each gene's weights sum to its tau, so the per-cell-type scores are dominated by the same genes. The reference score weights each gene by its total weight across all cell types:
+
+```math
+R_j = \frac{\sum_g r_g\, z_g\, \Delta p_{jg}}{\sum_g r_g}, \qquad r_g = \sum_c W'_{gc}, \qquad PS^{\mathrm{spec}}_{j,c} = PS_{j,c} - R_j
+```
+
+where
+
+- $`R_j`$: genome-wide reference score of plot $`j`$ (for share × tau weights, the tau-weighted whole-genome score).
+- $`r_g`$: gene $`g`$'s total weight across all cell types.
+- $`PS^{\mathrm{spec}}_{j,c}`$: what is specific to cell type $`c`$ beyond the genome-wide signal; compare cell types on this.
+
+Scores track site BIO1 by construction, because $`z_g`$ and $`\Delta p_{jg}`$ come from the same plots. Cross-site comparisons are descriptive; validation needs leave-one-site-out or home-climate checks.
+
 ## Layout
 
 | Folder | Contents |
