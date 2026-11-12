@@ -74,3 +74,131 @@ text(include_table$z_circular, exclude_table$z_circular, shared_types, cex = 0.6
 ```
 
 **Reading the tables.** `observed_E` is the weighted mean percentile. Guard cells and Stele pass under both policies. The effect is small, about 1.4 percentile points. Phloem sits well below chance (z about -2); a significantly-below-chance result is not tested, because the tests are one-sided. Lambda calibration plays no role here, because everything is percentile-based.
+
+# Cell-type direction summary (no delta p)
+
+This is the grant's per-cell-type score: the Stage B numerator without the allele-frequency change, so one number per cell type rather than per plot (computed by `scripts/08b_celltype_direction.R`).
+
+$$
+A_c = \frac{\sum_g W_{gc}\, z_g}{\sum_g W_{gc}}
+$$
+
+- **Orientation.** $z_g$ is the signed calibrated z of gene $g$'s lead SNP, oriented to the allele that is **minor in the founders**. So $A_c > 0$ means the rarer alleles in cell type $c$'s genes tend to rise at warmer sites. The files' tracked allele is the minor allele at most lead SNPs (see below), and z's sign follows that coding, so the tracked-allele version mixes two codings; it is kept as a secondary column (`A_tracked`).
+- **Baseline.** Across all genes, minor alleles tend to rise at warmer sites, so the genome-wide weighted $A$ is positive (about 0.34). Each cell type is judged against its own null distribution, not against 0.
+- **Test.** Same genes, weights and two nulls as Stage A, but two-sided because $A_c$ is signed: matched (shuffle $z_g$ within expression quartiles) and circular (rotate along the genome). BH correction per null, as in Stage A.
+
+```{r direction_setup}
+suppressPackageStartupMessages({ library(ggplot2); library(ggrepel) })
+require_inputs(paths$celltype_direction)
+celltype_direction <- readRDS(paths$celltype_direction)
+col_focus <- "#2a78d6"; col_contrast <- "#eb6834"; col_context <- "#898781"; axis_ink <- "#c3c2b7"; ink_secondary <- "#52514e"
+tier_colors <- c(significant = "#1c5cab", relaxed = "#86b6ef", `not supported` = "#b9b8b2")
+theme_set(theme_minimal(base_size = 13) +
+          theme(panel.grid.minor = element_blank(), panel.grid.major = element_line(colour = "#e1e0d9", linewidth = 0.3),
+                plot.title.position = "plot", legend.position = "top", legend.justification = "left",
+                plot.title = element_text(face = "bold"), plot.subtitle = element_text(colour = ink_secondary),
+                plot.caption = element_text(colour = col_context, hjust = 0), plot.caption.position = "plot"))
+
+c(tracked_allele_is_minor = round(celltype_direction$minor_share, 3))   # share of lead SNPs
+stage_tier <- function(policy) {
+  t <- stage_a_results[[policy]]$table
+  worst_q <- pmax(t$q_matched, t$q_circular)
+  setNames(ifelse(worst_q <= significant_q, "significant", ifelse(worst_q <= relaxed_q, "relaxed", "not supported")), t$cell_type)
+}
+direction_table <- function(policy) {
+  d <- celltype_direction[[policy]]$table
+  d$tier <- factor(stage_tier(policy)[d$cell_type], levels = names(tier_colors))
+  d$suspect_only <- stage_a_results[[policy]]$table$suspect_only[match(d$cell_type, stage_a_results[[policy]]$table$cell_type)]
+  d
+}
+direction_include <- direction_table("include")
+direction_exclude <- direction_table("exclude")
+```
+
+## Results table
+
+No cell type clears both nulls after correction under either policy (`passes` is FALSE throughout). Guard is the most positive under both policies. With the suspect columns excluded it reaches q = 0.03 under the matched null, but only q = 0.13 under the circular null, which keeps local LD intact. Treat the direction as suggestive, not established.
+
+```{r direction_tables}
+show_columns <- c("cell_type", "effective_genes", "A_minor", "A_tracked", "null_lo", "null_hi",
+                  "z_matched", "q_matched", "z_circular", "q_circular", "passes", "tier")
+lapply(list(include = direction_include, exclude = direction_exclude), function(d) {
+  d <- d[, show_columns]; num <- sapply(d, is.numeric); d[num] <- lapply(d[num], signif, 3); d })
+c(cor_minor_vs_tracked = cor(direction_include$A_minor, direction_include$A_tracked))
+```
+
+## A_c per cell type
+
+Each dot is a cell type's $A_c$. The grey bar is the 95% range of its circular null, which is centred on the genome-wide baseline; the vertical line is the genome-wide weighted $A$. Colour shows the Stage A tier, that is, whether the cell type is carried into Stage B. Hollow dots are cell types that exist only in the suspect columns.
+
+```{r direction_by_celltype, fig.width=9, fig.height=7}
+plot_direction <- function(d, policy_label) {
+  d$cell_type <- factor(d$cell_type, levels = d$cell_type[order(d$A_minor)])
+  d$label <- ifelse(d$q_circular <= relaxed_q | d$q_matched <= relaxed_q,
+                    sprintf("q = %.2f / %.2f", d$q_matched, d$q_circular), NA)
+  ggplot(d, aes(y = cell_type)) +
+    geom_vline(xintercept = d$genomewide_A[1], colour = axis_ink, linewidth = 0.6) +
+    geom_segment(aes(x = null_lo, xend = null_hi, yend = cell_type), colour = "#e1e0d9", linewidth = 3, lineend = "round") +
+    geom_point(aes(x = A_minor, colour = tier, shape = suspect_only), size = 3.2, stroke = 1.2) +
+    geom_text(data = subset(d, A_minor >= null_mean), aes(x = pmax(A_minor, null_hi), label = label),
+              hjust = -0.15, size = 3.2, colour = ink_secondary, na.rm = TRUE) +
+    geom_text(data = subset(d, A_minor < null_mean), aes(x = pmin(A_minor, null_lo), label = label),
+              hjust = 1.15, size = 3.2, colour = ink_secondary, na.rm = TRUE) +
+    scale_colour_manual(values = tier_colors, drop = FALSE, name = "Stage A tier",
+                        labels = c(significant = sprintf("q <= %.2f", significant_q), relaxed = sprintf("q <= %.2f", relaxed_q),
+                                   `not supported` = "not supported")) +
+    scale_shape_manual(values = c(`FALSE` = 16, `TRUE` = 1), labels = c(`FALSE` = "supported label", `TRUE` = "suspect columns only"), name = NULL) +
+    scale_x_continuous(expand = expansion(mult = c(0.3, 0.3))) +
+    labs(title = sprintf("Direction of the BIO1 association by cell type (suspect columns %s)", policy_label),
+         subtitle = "Weighted mean z of each gene's lead SNP, oriented to the founder minor allele\n(> 0: minor alleles rise at warmer sites)",
+         x = "A_c (weighted mean z, minor allele)", y = NULL,
+         caption = "Grey bar: 95% of the circular null; vertical line: genome-wide weighted A. Labels: q matched / q circular (two-sided, BH).") +
+    theme(panel.grid.major.y = element_blank(), legend.box = "vertical", legend.spacing.y = unit(2, "pt"))
+}
+plot_direction(direction_include, "included")
+```
+
+```{r direction_by_celltype_exclude, fig.width=9, fig.height=5.6}
+plot_direction(direction_exclude, "excluded")
+```
+
+## Included vs excluded suspect columns
+
+```{r direction_include_vs_exclude, fig.width=7, fig.height=6}
+shared <- intersect(direction_include$cell_type, direction_exclude$cell_type)
+paired <- data.frame(cell_type = shared,
+                     include = direction_include$A_minor[match(shared, direction_include$cell_type)],
+                     exclude = direction_exclude$A_minor[match(shared, direction_exclude$cell_type)],
+                     tier = direction_include$tier[match(shared, direction_include$cell_type)])
+ggplot(paired, aes(include, exclude)) +
+  geom_abline(slope = 1, intercept = 0, colour = axis_ink) +
+  geom_point(aes(colour = tier), size = 3) +
+  geom_text_repel(aes(label = cell_type), size = 3.2, colour = ink_secondary, min.segment.length = 0, segment.colour = axis_ink) +
+  scale_colour_manual(values = tier_colors, drop = FALSE, name = "Stage A tier") +
+  coord_equal() +
+  labs(title = "A_c with and without the suspect columns",
+       subtitle = sprintf("r = %.2f across %d shared cell types\nOnly with the suspect columns: %s",
+                          cor(paired$include, paired$exclude), nrow(paired),
+                          paste(setdiff(direction_include$cell_type, shared), collapse = ", ")),
+       x = "A_c, suspect columns included", y = "A_c, suspect columns excluded")
+```
+
+## Signed direction vs unsigned enrichment
+
+Stage A asks whether a cell type's genes are more strongly associated (unsigned); $A_c$ asks which way they lean (signed). Both are shown as z against their circular nulls.
+
+```{r direction_vs_enrichment, fig.width=7, fig.height=6}
+enrich <- stage_a_results$include$table
+compare <- data.frame(cell_type = direction_include$cell_type, direction_z = direction_include$z_circular,
+                      enrichment_z = enrich$z_circular[match(direction_include$cell_type, enrich$cell_type)],
+                      tier = direction_include$tier)
+ggplot(compare, aes(enrichment_z, direction_z)) +
+  geom_hline(yintercept = 0, colour = axis_ink) + geom_vline(xintercept = 0, colour = axis_ink) +
+  geom_point(aes(colour = tier), size = 3) +
+  geom_text_repel(data = subset(compare, abs(direction_z) > 1 | abs(enrichment_z) > 1.5), aes(label = cell_type),
+                  size = 3.2, colour = ink_secondary, min.segment.length = 0, segment.colour = axis_ink) +
+  scale_colour_manual(values = tier_colors, drop = FALSE, name = "Stage A tier") +
+  labs(title = "Enrichment (Stage A) and direction (A_c) are different questions",
+       subtitle = sprintf("Circular-null z for both; r = %.2f across cell types", cor(compare$enrichment_z, compare$direction_z)),
+       x = "Stage A enrichment z (unsigned |z| percentile)", y = "direction z (signed A_c)")
+```

@@ -58,6 +58,7 @@ paths <- list(
   snp_gene          = file.path(dir_intermediate, "gene_snp", "snp_gene.rds"),
   # 08 Stage A
   stage_a           = file.path(dir_final, "stage_a_results.rds"),
+  celltype_direction = file.path(dir_final, "celltype_direction.rds"),   # 08b: signed cell-type summary A_c
   # 09 allele frequencies
   lead_rows         = file.path(dir_intermediate, "deltas", "lead_rows_hapfire.txt"),
   plot_samples      = file.path(dir_intermediate, "deltas", "plot_samples.txt"),

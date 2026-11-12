@@ -21,7 +21,7 @@ else
 fi
 
 for stage in 02_harmonize_normalize 03_tau 04_marker_scores 05_gea_calibrate 06_celltype_weights \
-             07_gene_lead_snps 08_stage_a_enrichment 09a_lead_rows; do
+             07_gene_lead_snps 08_stage_a_enrichment 08b_celltype_direction 09a_lead_rows; do
   run_r "$stage"
 done
 

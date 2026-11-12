@@ -97,6 +97,23 @@ where
 
 A cell type passes Stage A if $`q \le 0.05`$ under **both** nulls (`significant_q`). A relaxed, exploratory set uses $`q \le 0.25`$ under both (`relaxed_q`). Only selected cell types are carried into Stage B; $`E_c`$ itself does not appear in the Stage B formula.
 
+### Step 3b: Cell-type direction summary, no $`\Delta p`$ (`scripts/08b_celltype_direction.R`)
+
+The grant's per-cell-type score is the Stage B numerator without the allele-frequency change, so it gives one number per cell type rather than one per plot:
+
+```math
+A_c = \frac{\sum_g W_{gc}\, z^{\mathrm{minor}}_g}{\sum_g W_{gc}}, \qquad z^{\mathrm{minor}}_g = \begin{cases} z_g & p^0_g < 0.5 \\ -z_g & p^0_g \ge 0.5 \end{cases}
+```
+
+where
+
+- $`A_c`$: weighted mean signed association of cell type $`c`$'s genes; $`A_c > 0`$ means the rarer alleles in those genes tend to rise at warmer sites.
+- $`z^{\mathrm{minor}}_g`$: calibrated z of gene $`g`$'s lead SNP, oriented to the allele that is minor in the founders. The files' tracked allele is the founder minor allele at 82.7% of lead SNPs, and the sign of z follows that coding, so this orientation gives every SNP the same meaning. The as-tracked version ($`z_g`$ as given) is kept as `A_tracked`.
+- $`p^0_g`$: founder (seed mix) frequency of the tracked allele.
+- $`W_{gc}`$, $`\sum_g`$: as in Step 3 (same genes and weights as Stage A).
+- **Baseline:** minor alleles tend to rise at warmer sites genome-wide, so the genome-wide weighted $`A`$ is about 0.34, not 0. Each $`A_c`$ is tested against its own null.
+- **Test:** the two Stage A nulls (matched and circular), but two-sided because $`A_c`$ is signed: $`p_c = \left(1 + \#\{ b : |A_c^{(b)} - \bar{A}_c| \ge |A_c - \bar{A}_c| \}\right) / (B + 1)`$, where $`\bar{A}_c`$ is the null mean, then BH per null.
+
 ### Step 4: Polygenic climate score, Stage B (`scripts/10_stage_b_scores.R`)
 
 For cell type $`c`$ and plot $`j`$:
@@ -167,14 +184,14 @@ Each stage runs on its own once the earlier stages have run, for example `Rscrip
 | 05 | `05_gea_calibrate.R` | `intermediate/grene/gea_calibrated.rds`, `analysed_samples.rds` | `05_gea_qc.Rmd` |
 | 06 | `06_celltype_weights.R` | `intermediate/weights/weight_variants.rds` | `06_celltype_weights_qc.Rmd` |
 | 07 | `07_gene_lead_snps.R` | `intermediate/gene_snp/gene_stat.rds`, `snp_gene.rds` | (in 08) |
-| 08 | `08_stage_a_enrichment.R` | `final/stage_a_results.rds` | `08_stage_a.Rmd` |
+| 08 | `08_stage_a_enrichment.R`, then `08b_celltype_direction.R` | `final/stage_a_results.rds`, `final/celltype_direction.rds` | `08_stage_a.Rmd` |
 | 09 | `09a_lead_rows.R`, then `bash scripts/09b_extract_lead_rows.sh` (about 8.5 min), then `09c_attach_snp_ids.R` | `intermediate/deltas/` (lead-SNP plot frequencies, founder p0, input checks) | (in 10) |
 | 10 | `10_stage_b_scores.R` | `final/stage_b_scores_<policy>.rds`, plot and site summary csv | `10_stage_b.Rmd` |
 | 11 | – | – | `11_presentation_figures.Rmd` (slide-ready progress figures from stages 02–10, saved as `figures/11_*.png`) |
 
 `bash run_all.sh` runs stages 02–10 in order. Stage 01 and 09b are skipped when their outputs already exist; pass `--rebuild` to force them.
 
-Dependencies: 02 needs 01; 03, 04 and 06 need 02; 07 needs 02 and 05; 08 needs 06 and 07; 09 needs 05 and 07; 10 needs 05, 07, 08 and 09.
+Dependencies: 02 needs 01; 03, 04 and 06 need 02; 07 needs 02 and 05; 08 and 08b need 06 and 07; 09 needs 05 and 07; 10 needs 05, 07, 08 and 09.
 
 ## Switches
 
