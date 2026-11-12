@@ -380,6 +380,24 @@ ggplot(specific_long, aes(bio1, score)) +
        x = "site BIO1 (C)", y = "score minus genome-wide")
 ```
 
+Same plot, with site means coloured by site BIO1. The colour repeats the x-axis on purpose (cold = blue, warm = red), so the temperature gradient reads at a glance on a slide.
+
+```{r stage_b_site_scores_bio1_colour, fig.width=8.5, fig.height=5.6}
+ggplot(site_summary, aes(bio1, .data[[score_column]])) +
+  geom_hline(yintercept = 0, colour = axis_ink, linewidth = 0.5) +
+  geom_point(data = plot_summary, aes(bio1, .data[[score_column]]), colour = col_context, alpha = 0.3, size = 1.6,
+             position = position_jitter(width = 0.12, height = 0, seed = 1)) +
+  geom_smooth(method = "lm", se = FALSE, colour = ink_secondary, linewidth = 0.6, formula = y ~ x) +
+  geom_point(aes(fill = bio1), shape = 21, colour = surface, stroke = 0.6, size = 4) +
+  scale_fill_gradientn(colours = c("#2a78d6", "#898781", "#e34948"), name = "site BIO1 (C)",
+                       guide = guide_colourbar(barwidth = unit(10, "lines"), barheight = unit(0.6, "lines"))) +
+  labs(title = sprintf("Polygenic climate score by site (%s cell types: %s)", rule,
+                       paste(stage_b$selected_cell_types[[rule]], collapse = " + ")),
+       subtitle = sprintf("Site means coloured by mean annual temperature (r = %.2f); grey = individual plots", r_site),
+       x = "site BIO1, mean annual temperature (C)", y = "polygenic climate score",
+       caption = "Tracks temperature by construction: z and allele changes come from the same plots (descriptive, not a validation).")
+```
+
 # 9. Stage B per cell type
 
 The score for each cell type on its own, PS(j, c), plotted against site BIO1 in the same layout as section 8: grey = individual plots, blue = site means, line = least-squares fit to the site means. All panels share one y-axis so the cell types can be compared directly. Panel titles give the Stage A q-values (matched / circular).
