@@ -7,6 +7,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 mkdir -p .logs
 rebuild=false; [ "${1:-}" = "--rebuild" ] && rebuild=true
 $rebuild && export REBUILD=TRUE
+# Data root (box or local) comes from config.R, so the switch lives in one place (DATA_LOCATION overrides it)
+data_dir="$(Rscript -e 'suppressMessages(source(here::here("config.R"))); cat(dir_data)')" || { echo "config.R failed: check DATA_LOCATION / Box Drive"; exit 1; }
+echo "Data root: $data_dir"
 
 run_r() {
   echo "=== $1"; start=$(date +%s)
@@ -14,7 +17,7 @@ run_r() {
   echo "    ok ($(( $(date +%s) - start )) s)"
 }
 
-if $rebuild || [ -z "$(ls data/intermediate/pseudobulk/*_pb.rds 2>/dev/null)" ]; then
+if $rebuild || [ -z "$(ls "$data_dir"/intermediate/pseudobulk/*_pb.rds 2>/dev/null)" ]; then
   run_r 01_pseudobulk
 else
   echo "=== 01_pseudobulk: outputs exist, skipped"
@@ -25,7 +28,7 @@ for stage in 02_harmonize_normalize 03_tau 04_marker_scores 05_gea_calibrate 06_
   run_r "$stage"
 done
 
-if $rebuild || [ ! -f data/intermediate/deltas/lead_rows_plot_freq_hapfire.csv ]; then
+if $rebuild || [ ! -f "$data_dir/intermediate/deltas/lead_rows_plot_freq_hapfire.csv" ]; then
   echo "=== 09b_extract_lead_rows (about 8.5 min)"
   bash scripts/09b_extract_lead_rows.sh > .logs/09b_extract_lead_rows.log 2>&1
 else

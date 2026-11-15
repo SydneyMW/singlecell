@@ -287,7 +287,7 @@ ggplot(robust, aes(include, exclude)) +
 # 7. Choosing the allele-frequency source
 
 ```{r frequency_source_check, fig.height=5.2}
-kmate_path <- here("archive", "data", "kmate", "lead_snps_plot_freq_randswitch_UNORIENTED.csv")
+kmate_path <- file.path(dir_archive_data, "kmate", "lead_snps_plot_freq_randswitch_UNORIENTED.csv")
 panels <- list()
 if (file.exists(kmate_path)) {
   kmate <- fread(kmate_path)

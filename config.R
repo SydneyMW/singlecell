@@ -18,7 +18,19 @@ suppressPackageStartupMessages({
 drive_root    <- "/Users/sydneywoods/Library/CloudStorage/GoogleDrive-sydney_woods@berkeley.edu/Shared drives/MOI-LAB/PROJECTS/grenenet/GrENE-net_PHASE2/grenephase2-analyses"
 dir_atlas_raw <- file.path(drive_root, "data-external", "lee_et_al_2025_single_cell_atlas")
 
-dir_data         <- here("data")
+# Data root: "box" (default; Box Drive, so the laptop doesn't fill up) or "local" (./data, faster).
+# Set here, or per session from the shell: DATA_LOCATION=local Rscript scripts/05_gea_calibrate.R
+# PROJECT_DATA_BOX comes from ~/.Renviron (machine-level); each repo gets its own subfolder named after the repo.
+data_location <- Sys.getenv("DATA_LOCATION", "box")
+data_roots <- list(local = here("data"),
+                   box   = file.path(Sys.getenv("PROJECT_DATA_BOX"), basename(here())))
+if (!data_location %in% names(data_roots)) stop("DATA_LOCATION must be 'box' or 'local', not '", data_location, "'")
+if (data_location == "box") {
+  if (Sys.getenv("PROJECT_DATA_BOX") == "") stop("PROJECT_DATA_BOX is not set: add it to ~/.Renviron (see README) or use DATA_LOCATION=local")
+  if (!dir.exists(data_roots$box)) stop("Box data folder not found: ", data_roots$box, "\nIs Box Drive running? Or use DATA_LOCATION=local")
+}
+dir_data         <- data_roots[[data_location]]
+dir_archive_data <- file.path(switch(data_location, box = dir_data, local = here()), "archive", "data")   # archived inputs (kmate)
 dir_external     <- file.path(dir_data, "external")       # inputs copied from elsewhere; scripts never write here
 dir_intermediate <- file.path(dir_data, "intermediate")   # written by scripts/01-09
 dir_final        <- file.path(dir_data, "final")          # written by scripts/08 and 10

@@ -8,7 +8,7 @@
 # The file's rows have no SNP IDs: row k of it is row k of the p0 file. Keeps only the requested row numbers and
 # only the columns for the analysed plots. The printed "Data rows in file" must equal the p0 row count (3,235,480).
 #
-# Usage (from anywhere):  bash scripts/09b_extract_lead_rows.sh            # project defaults
+# Usage (from anywhere):  bash scripts/09b_extract_lead_rows.sh            # project defaults (data root from config.R)
 #                         bash scripts/09b_extract_lead_rows.sh FREQ_FILE LEAD_ROWS.txt PLOT_SAMPLES.txt OUT.csv
 #   FREQ_FILE        comma-separated; header = plot names (e.g. 1_1_1); plain text, .gz or .zst
 #   LEAD_ROWS.txt    one row number per line (1 = first data row, i.e. the first row after the header)
@@ -19,10 +19,12 @@
 set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ $# -eq 0 ]; then
-  set -- "$project_root/data/external/hapfire/PHASE_1_2_COMBINED_hapFIRE_allele_frequency.csv.gz" \
-         "$project_root/data/intermediate/deltas/lead_rows_hapfire.txt" \
-         "$project_root/data/intermediate/deltas/plot_samples.txt" \
-         "$project_root/data/intermediate/deltas/lead_rows_plot_freq_hapfire.csv"
+  # data root (box or local) from config.R, honouring DATA_LOCATION
+  data_dir="$(cd "$project_root" && Rscript -e 'suppressMessages(source(here::here("config.R"))); cat(dir_data)')"
+  set -- "$data_dir/external/hapfire/PHASE_1_2_COMBINED_hapFIRE_allele_frequency.csv.gz" \
+         "$data_dir/intermediate/deltas/lead_rows_hapfire.txt" \
+         "$data_dir/intermediate/deltas/plot_samples.txt" \
+         "$data_dir/intermediate/deltas/lead_rows_plot_freq_hapfire.csv"
 fi
 [ $# -eq 4 ] || { echo "Usage: $0 [FREQ_FILE LEAD_ROWS.txt PLOT_SAMPLES.txt OUT.csv]" >&2; exit 1; }
 for f in "$1" "$2" "$3"; do [ -f "$f" ] || { echo "Missing input: $f (run scripts/09a_lead_rows.R first?)" >&2; exit 1; }; done

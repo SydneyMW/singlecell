@@ -168,6 +168,25 @@ Scores track site BIO1 by construction, because $`z_g`$ and $`\Delta p_{jg}`$ co
 | `data/final/` | Stage A results and Stage B scores. |
 | `archive/` | Earlier Rmds, scripts, figures and workspaces; the kmate randswitch data and its data check. |
 
+### Where the data lives (Box or local)
+
+Code is in git; data is not. `config.R` picks the data root:
+
+| `DATA_LOCATION` | Data root | Use |
+|---|---|---|
+| `box` (default) | `$PROJECT_DATA_BOX/singlecell/` on Box Drive | normal use; keeps the laptop's disk free |
+| `local` | `./data/` in the repo (gitignored) | faster runs; offline work |
+
+- **Switching:** set `DATA_LOCATION` per session, e.g. `DATA_LOCATION=local bash run_all.sh`, or change the default in `config.R`. Every path, including those in `run_all.sh` and `09b`, comes from `config.R`.
+- **Folder layout:** the Box folder mirrors `data/` (`external/`, `intermediate/`, `final/`) and also holds `archive/` (archived kmate data and old workspaces).
+- **Machine-level setup** (once per computer), in `~/.Renviron`:
+  ```
+  BOX_DIR=/Users/<you>/Library/CloudStorage/Box-Box
+  PROJECT_DATA_BOX=${BOX_DIR}/Berkeley/project_data
+  ```
+  `~/.zshrc` exports the same variables to the shell and Python with `[ -f ~/.Renviron ] && { set -a; source ~/.Renviron; set +a; }`. Python repos use `~/Desktop/pyproj/config_template.py`, which also reads `~/.Renviron` directly.
+- **Box Drive** keeps files online-only and downloads them on first read. While actively working, right-click the project's Box folder → *Make available offline* (the 13 GB hapFIRE file in 09b especially); *Remove offline* afterwards to free the space. Scripts stop with a clear message if Box Drive isn't running.
+
 The shared drive is **read only**. Only `scripts/01_pseudobulk.R` and the raw-object QC chunks read from it, and nothing writes there.
 
 ## Run order
