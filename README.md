@@ -178,6 +178,13 @@ Code is in git; data is not. `config.R` picks the data root:
 | `local` | `./data/` in the repo (gitignored) | faster runs; offline work |
 
 - **Switching:** set `DATA_LOCATION` per session, e.g. `DATA_LOCATION=local bash run_all.sh`, or change the default in `config.R`. Every path, including those in `run_all.sh` and `09b`, comes from `config.R`.
+- **Keeping the two in sync:** with `box`, scripts write straight into Box Drive, which uploads on its own; nothing to do. With `local`, use `sync_data.sh`:
+  ```bash
+  bash sync_data.sh pull             # Box -> local, before a local session
+  bash sync_data.sh push             # local -> Box, after it
+  bash sync_data.sh push --dry-run   # list what would be copied, change nothing
+  ```
+  It lists the files first and asks before copying. It never deletes anything and never overwrites a file that is newer at the destination. `--archive` also syncs `archive/data` and `archive/workspace`. Treat Box as the real copy: after a local session, push, then delete `./data`.
 - **Folder layout:** the Box folder mirrors `data/` (`external/`, `intermediate/`, `final/`) and also holds `archive/` (archived kmate data and old workspaces).
 - **Machine-level setup** (once per computer), in `~/.Renviron`:
   ```
