@@ -7,6 +7,10 @@ The project combines the Lee et al. 2025 Arabidopsis single-cell atlas (GSE22609
 
 ## Score calculation
 
+The core formulas are summarized below. Two documents go further:
+- [docs/FORMULAS.md](docs/FORMULAS.md): every formula with its components, construction, interpretation and design choices.
+- [docs/ANALYSIS_SUMMARY.md](docs/ANALYSIS_SUMMARY.md): the analyses and results, with figures.
+
 ### Step 1: Cell-type weights (`scripts/06_celltype_weights.R`)
 
 ```math
@@ -153,6 +157,24 @@ where
 - $`PS^{\mathrm{spec}}_{j,c}`$: what is specific to cell type $`c`$ beyond the genome-wide signal; compare cell types on this.
 
 Scores track site BIO1 by construction, because $`z_g`$ and $`\Delta p_{jg}`$ come from the same plots. Cross-site comparisons are descriptive; validation needs leave-one-site-out or home-climate checks.
+
+### Step 5: Validation without z, W × Δp with permuted controls (`scripts/10b_wdp_controls.R`)
+
+The score is rebuilt without $`z_g`$, so it is not built from the scan it is compared with, and each cell type's temperature trend is tested against two permuted controls:
+
+```math
+WDP_{j,c} = \frac{\sum_g W'_{gc}\, \Delta p^{\mathrm{minor}}_{jg}}{\sum_g W'_{gc}}, \qquad
+\theta_c = \mathrm{slope}\left(\overline{WDP}_{s,c} \sim \mathrm{BIO1}_s\right)
+```
+
+where
+
+- $`\Delta p^{\mathrm{minor}}_{jg}`$: change since the founders in the frequency of the **founder minor allele** at gene $`g`$'s lead SNP ($`\Delta p_{jg}`$ if $`p^0_g < 0.5`$, otherwise $`-\Delta p_{jg}`$).
+- $`W'_{gc}`$: as in Step 4 (expression weight × LD-block split).
+- $`\theta_c`$: slope of the site-mean score on site BIO1 (31 sites).
+- **Permute W:** rotate the expression weights $`W_{gc}`$ along the genome-ordered genes, keeping the block split and the allele data with each gene. This gives random gene sets with the same weight pattern and local LD; it asks whether cell type $`c`$ shifts more than random genes.
+- **Permute Δp:** shuffle BIO1 among sites. It asks whether there is any temperature trend at all.
+- Each control gives a z (observed minus null mean, over null SD), a two-sided p from 10,000 permutations, and BH across cell types.
 
 ## Layout
 

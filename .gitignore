@@ -16,3 +16,6 @@
 data/
 archive/data/
 archive/workspace/
+
+# figures used by docs/ANALYSIS_SUMMARY.md are tracked (refresh with docs/update_figures.sh)
+!docs/figures/*.png
