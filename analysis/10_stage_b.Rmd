@@ -97,6 +97,7 @@ for (cell_type in cell_types_shown) {
        xlab = "site BIO1 (C)", ylab = "", main = cell_type)
   title(ylab = "score minus genome-wide", line = 4.2)
   abline(h = 0, col = "#e3e2de", lwd = 2)
+  abline(lm(specific_by_site[[cell_type]] ~ specific_by_site$bio1), col = "#52514e", lty = 2, lwd = 1.5)   # least-squares trend
 }
 par(mfrow = c(1, 1))
 sapply(cell_types_shown, function(cell_type) cor(specific_by_site[[cell_type]], specific_by_site$bio1))

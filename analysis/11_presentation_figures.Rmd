@@ -373,6 +373,7 @@ r_labels <- aggregate(cbind(score, bio1) ~ cell_type, data = specific_long, FUN 
 r_labels$r <- sapply(r_labels$cell_type, function(ct) with(subset(specific_long, cell_type == ct), cor(score, bio1)))
 ggplot(specific_long, aes(bio1, score)) +
   geom_hline(yintercept = 0, colour = axis_ink, linewidth = 0.6) +
+  geom_smooth(method = "lm", se = FALSE, colour = ink_secondary, linewidth = 0.8, formula = y ~ x) +
   geom_point(aes(fill = bio1), shape = 21, colour = surface, stroke = 0.6, size = 3.4) +
   scale_fill_bio1() +
   geom_text(data = r_labels, aes(x = -Inf, y = Inf, label = sprintf("r = %.2f", r)), hjust = -0.2, vjust = 1.5,
