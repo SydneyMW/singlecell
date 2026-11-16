@@ -187,3 +187,19 @@ build_cell_type_weights <- function(policy, pooling, column_metadata, tpm, raw_c
   c(list(policy = policy, pooling = pooling, columns = column_names, profile = profile, tau = tau),
     build_gene_weights(profile, tau, weight_type))
 }
+
+# ---- Temperature colour scale (all score-vs-BIO1 figures) -------------------------------------
+# Cold (blue) -> mid (grey) -> warm (red), on the range of site BIO1 in the analysed plots (about 6-22 C).
+bio1_colours <- c("#2a78d6", "#898781", "#e34948")
+
+# ggplot: fill scale for points drawn with shape = 21 and aes(fill = bio1)
+scale_fill_bio1 <- function(name = "site BIO1 (C)", limits = NULL, ...) {
+  ggplot2::scale_fill_gradientn(colours = bio1_colours, name = name, limits = limits,
+                                guide = ggplot2::guide_colourbar(barwidth = grid::unit(9, "lines"), barheight = grid::unit(0.5, "lines")), ...)
+}
+
+# base R: one colour per BIO1 value, on a fixed range so all panels share the mapping
+bio1_to_colour <- function(bio1, limits = range(bio1, na.rm = TRUE), n = 100) {
+  ramp <- grDevices::colorRampPalette(bio1_colours)(n)
+  ramp[pmin(n, pmax(1, 1 + floor((bio1 - limits[1]) / diff(limits) * (n - 1))))]
+}

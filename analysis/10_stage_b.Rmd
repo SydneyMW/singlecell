@@ -69,12 +69,16 @@ sapply(site_summary[, score_columns, drop = FALSE], function(column) cor(column,
 ```
 
 ```{r site_score_vs_bio1, fig.width=10, fig.height=3.6}
-par(mfrow = c(1, length(stage_b_scores)))
+site_fill <- bio1_to_colour(site_summary$bio1)          # blue = cold, red = warm (shared scale, R/functions.R)
+par(mfrow = c(1, length(stage_b_scores)), mar = c(4.4, 5.6, 2.6, 1))
 for (rule in names(stage_b_scores)) {
   column <- paste0("mean_", rule)
-  plot(site_summary$bio1, site_summary[[column]], pch = 16, col = "#2a78d6", las = 1,
-       xlab = "site BIO1 (C)", ylab = "mean score", main = paste(rule, "-", length(selected_cell_types[[rule]]), "cell types"))
+  plot(site_summary$bio1, site_summary[[column]], pch = 21, bg = site_fill, col = "#fcfcfb", cex = 1.4, las = 1,
+       xlab = "site BIO1 (C)", ylab = "", main = paste(rule, "-", length(selected_cell_types[[rule]]), "cell types"))
+  title(ylab = "mean score", line = 4.2)
   abline(lm(site_summary[[column]] ~ site_summary$bio1), col = "#52514e", lty = 2)
+  if (rule == names(stage_b_scores)[1]) legend("topleft", legend = c("cold site", "warm site"), pch = 21, pt.bg = bio1_colours[c(1, 3)],
+                                               col = "#fcfcfb", pt.cex = 1.4, bty = "n")
 }
 par(mfrow = c(1, 1))
 ```
@@ -86,10 +90,12 @@ specific_set <- if ("significant" %in% names(stage_b_specific)) "significant" el
 specific_by_site <- aggregate(as.data.frame(stage_b_specific[[specific_set]]),
                               by = list(site = plot_summary$site, bio1 = plot_summary$bio1), FUN = mean)
 cell_types_shown <- head(selected_cell_types[[specific_set]], 4)
-par(mfrow = c(1, length(cell_types_shown)))
+par(mfrow = c(1, length(cell_types_shown)), mar = c(4.4, 5.6, 2.6, 1))
 for (cell_type in cell_types_shown) {
-  plot(specific_by_site$bio1, specific_by_site[[cell_type]], pch = 16, col = "#1baf7a", las = 1,
-       xlab = "site BIO1 (C)", ylab = "score minus genome-wide", main = cell_type)
+  plot(specific_by_site$bio1, specific_by_site[[cell_type]], pch = 21, bg = bio1_to_colour(specific_by_site$bio1),
+       col = "#fcfcfb", cex = 1.4, las = 1,
+       xlab = "site BIO1 (C)", ylab = "", main = cell_type)
+  title(ylab = "score minus genome-wide", line = 4.2)
   abline(h = 0, col = "#e3e2de", lwd = 2)
 }
 par(mfrow = c(1, 1))

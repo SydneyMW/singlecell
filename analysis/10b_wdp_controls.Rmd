@@ -89,7 +89,7 @@ plot_wdp_panels <- function(r, cell_types, policy_label) {
     scale_colour_manual(values = setNames(c("#0b0b0b", "#898781"), line_names), name = NULL) +
     scale_linetype_manual(values = setNames(c("solid", "22"), line_names), name = NULL) +
     geom_text(data = labels, aes(x = -Inf, y = Inf, label = text), hjust = -0.05, vjust = 1.2, size = 3.1, colour = ink_secondary, lineheight = 0.95) +
-    scale_fill_gradientn(colours = c("#2a78d6", "#898781", "#e34948"), name = "site BIO1 (C)",
+    scale_fill_gradientn(colours = bio1_colours, name = "site BIO1 (C)",
                          guide = guide_colourbar(barwidth = unit(9, "lines"), barheight = unit(0.5, "lines"), order = 2)) +
     guides(colour = guide_legend(order = 1, override.aes = list(linewidth = 1.2)), linetype = guide_legend(order = 1)) +
     facet_wrap(~ cell_type, ncol = 3) +
