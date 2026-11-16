@@ -213,11 +213,12 @@ Each stage runs on its own once the earlier stages have run, for example `Rscrip
 | 08 | `08_stage_a_enrichment.R`, then `08b_celltype_direction.R` | `final/stage_a_results.rds`, `final/celltype_direction.rds` | `08_stage_a.Rmd` |
 | 09 | `09a_lead_rows.R`, then `bash scripts/09b_extract_lead_rows.sh` (about 8.5 min), then `09c_attach_snp_ids.R` | `intermediate/deltas/` (lead-SNP plot frequencies, founder p0, input checks) | (in 10) |
 | 10 | `10_stage_b_scores.R` | `final/stage_b_scores_<policy>.rds`, plot and site summary csv | `10_stage_b.Rmd` |
+| 10b | `10b_wdp_controls.R` (about 1 min), `10c_xylem_check.R` (about 1.5 min) | `final/celltype_wdp.rds`, `final/xylem_check.rds` | `10b_wdp_controls.Rmd` |
 | 11 | – | – | `11_presentation_figures.Rmd` (slide-ready progress figures from stages 02–10, saved as `figures/11_*.png`) |
 
 `bash run_all.sh` runs stages 02–10 in order. Stage 01 and 09b are skipped when their outputs already exist; pass `--rebuild` to force them.
 
-Dependencies: 02 needs 01; 03, 04 and 06 need 02; 07 needs 02 and 05; 08 and 08b need 06 and 07; 09 needs 05 and 07; 10 needs 05, 07, 08 and 09.
+Dependencies: 02 needs 01; 03, 04 and 06 need 02; 07 needs 02 and 05; 08 and 08b need 06 and 07; 09 needs 05 and 07; 10 needs 05, 07, 08 and 09; 10b and 10c need 05, 07, 08 and 09.
 
 ## Switches
 

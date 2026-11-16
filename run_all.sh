@@ -37,4 +37,6 @@ fi
 
 run_r 09c_attach_snp_ids
 run_r 10_stage_b_scores
+run_r 10b_wdp_controls
+run_r 10c_xylem_check
 echo "Done. Knit the Rmds in analysis/ to see the results."
