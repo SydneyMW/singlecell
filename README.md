@@ -1,9 +1,9 @@
-# Cell-type-partitioned polygenic climate score (Aim 2, single-cell portion)
+# Cell type-resolved climate association (CCA) score (Aim 2, single-cell portion)
 
 The project combines the Lee et al. 2025 Arabidopsis single-cell atlas (GSE226097) with GrENE-net LFMM scan statistics for BIO1.
 
 - **Stage A** is an unsigned enrichment test per cell type and acts as a gate.
-- **Stage B** is a signed polygenic climate score per plot, computed for the cell types that pass.
+- **Stage B** is a signed CCA score per plot, computed for the cell types that pass.
 
 ## Score calculation
 
@@ -118,17 +118,17 @@ where
 - **Baseline:** minor alleles tend to rise at warmer sites genome-wide, so the genome-wide weighted $`A`$ is about 0.34, not 0. Each $`A_c`$ is tested against its own null.
 - **Test:** the two Stage A nulls (matched and circular), but two-sided because $`A_c`$ is signed: $`p_c = \left(1 + \#\{ b : |A_c^{(b)} - \bar{A}_c| \ge |A_c - \bar{A}_c| \}\right) / (B + 1)`$, where $`\bar{A}_c`$ is the null mean, then BH per null.
 
-### Step 4: Polygenic climate score, Stage B (`scripts/10_stage_b_scores.R`)
+### Step 4: CCA score, Stage B (`scripts/10_stage_b_scores.R`)
 
 For cell type $`c`$ and plot $`j`$:
 
 ```math
-PS_{j,c} = \frac{\sum_g W'_{gc}\, z_g\, \Delta p_{jg}}{\sum_g W'_{gc}}, \qquad \Delta p_{jg} = p_{jg} - p^0_g, \qquad W'_{gc} = \frac{W_{gc}}{n_{b(g)}}
+\mathrm{CCA}_{j,c} = \frac{\sum_g W'_{gc}\, z_g\, \Delta p_{jg}}{\sum_g W'_{gc}}, \qquad \Delta p_{jg} = p_{jg} - p^0_g, \qquad W'_{gc} = \frac{W_{gc}}{n_{b(g)}}
 ```
 
 where
 
-- $`PS_{j,c}`$: Stage B score of plot $`j`$ for cell type $`c`$, computed for the cell types selected by Stage A.
+- $`\mathrm{CCA}_{j,c}`$: Stage B score of plot $`j`$ for cell type $`c`$, computed for the cell types selected by Stage A.
 - $`W_{gc}`$: gene weight from Step 1.
 - $`W'_{gc}`$: weight after splitting each LD block's weight across its genes (`one_lead_snp_per_block = TRUE`). $`b(g)`$ is the LD block of gene $`g`$'s lead SNP, and $`n_{b(g)}`$ is the number of genes whose lead SNP falls in that block.
 - $`z_g`$: signed calibrated z-score of the lead SNP, oriented to the tracked allele (the grant's $`S_{\text{cold-warm}}`$). With one lead SNP per block, every gene in a block uses the block's strongest lead SNP.
@@ -141,20 +141,20 @@ where
 **Summary over cell types**, with $`P`$ the set of selected cell types (computed for each rule: all, significant, relaxed):
 
 ```math
-PRS_j = \frac{1}{|P|} \sum_{c \in P} PS_{j,c}
+\mathrm{CCA}_{j,P} = \frac{1}{|P|} \sum_{c \in P} \mathrm{CCA}_{j,c}
 ```
 
 **Genome-wide reference and cell-type-specific score.** Each gene's weights sum to its tau, so the per-cell-type scores are dominated by the same genes. The reference score weights each gene by its total weight across all cell types:
 
 ```math
-R_j = \frac{\sum_g r_g\, z_g\, \Delta p_{jg}}{\sum_g r_g}, \qquad r_g = \sum_c W'_{gc}, \qquad PS^{\mathrm{spec}}_{j,c} = PS_{j,c} - R_j
+R_j = \frac{\sum_g r_g\, z_g\, \Delta p_{jg}}{\sum_g r_g}, \qquad r_g = \sum_c W'_{gc}, \qquad \mathrm{CCA}^{\mathrm{spec}}_{j,c} = \mathrm{CCA}_{j,c} - R_j
 ```
 
 where
 
 - $`R_j`$: genome-wide reference score of plot $`j`$ (for share × tau weights, the tau-weighted whole-genome score).
 - $`r_g`$: gene $`g`$'s total weight across all cell types.
-- $`PS^{\mathrm{spec}}_{j,c}`$: what is specific to cell type $`c`$ beyond the genome-wide signal; compare cell types on this.
+- $`\mathrm{CCA}^{\mathrm{spec}}_{j,c}`$: what is specific to cell type $`c`$ beyond the genome-wide signal; compare cell types on this.
 
 Scores track site BIO1 by construction, because $`z_g`$ and $`\Delta p_{jg}`$ come from the same plots. Cross-site comparisons are descriptive; validation needs leave-one-site-out or home-climate checks.
 

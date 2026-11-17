@@ -69,14 +69,16 @@ lapply(celltype_wdp[c("include", "exclude")], function(r) { t <- r$table[, show]
 Each panel: site means (dots, coloured by BIO1) and their least-squares line; the grey band is the 95% envelope of lines from 2,000 random gene sets with the same weights (permute W), and the dashed line is its median. A cell type whose line sits above the band shifts more with temperature than random genes do.
 
 ```{r wdp_signal_vs_nonsignal, fig.width=12, fig.height=7.4}
-plot_wdp_panels <- function(r, cell_types, policy_label) {
+plot_wdp_panels <- function(r, cell_types, policy_label, ncol = 3,
+                            subtitle = "Top row: cell types with Stage A signal. Bottom row: cell types without it. Black line above the grey band = shifts more than random genes") {
   tab <- r$table
   sites <- data.frame(site_bio1 = r$site_bio1)
   points <- do.call(rbind, lapply(cell_types, function(ct) data.frame(cell_type = ct, bio1 = r$site_bio1, score = r$site_scores[, ct])))
   bands  <- do.call(rbind, lapply(cell_types, function(ct) cbind(cell_type = ct, r$envelope[[ct]])))
   labels <- tab[match(cell_types, tab$cell_type), ]
   labels$text <- sprintf("vs random genes: z = %.1f (q = %.2f)\nvs shuffled sites: z = %.1f", labels$z_w, labels$q_w, labels$z_site)
-  title_of <- setNames(sprintf("%s  [%s]", cell_types, stage_tier(policy_label)[cell_types]), cell_types)
+  stars <- c(significant = " **", relaxed = " *", `not supported` = "")
+  title_of <- setNames(paste0(cell_types, stars[stage_tier(policy_label)[cell_types]]), cell_types)
   for (d in c("points", "bands", "labels")) { x <- get(d); x$cell_type <- factor(title_of[x$cell_type], levels = title_of); assign(d, x) }
   line_names <- c(observed = "this cell type (fit to site means)", null = "random gene sets: median (band = 95%)")
   ggplot(points, aes(bio1, score)) +
@@ -92,12 +94,12 @@ plot_wdp_panels <- function(r, cell_types, policy_label) {
     scale_fill_gradientn(colours = bio1_colours, name = "site BIO1 (C)",
                          guide = guide_colourbar(barwidth = unit(9, "lines"), barheight = unit(0.5, "lines"), order = 2)) +
     guides(colour = guide_legend(order = 1, override.aes = list(linewidth = 1.2)), linetype = guide_legend(order = 1)) +
-    facet_wrap(~ cell_type, ncol = 3) +
+    facet_wrap(~ cell_type, ncol = ncol) +
     theme(legend.box = "vertical", legend.spacing.y = unit(0, "pt")) +
     labs(title = sprintf("Allele-frequency shift (W x delta-p) across temperature, by cell type (suspect columns %s)", policy_words[[policy_label]]),
-         subtitle = "Top row: cell types with Stage A signal. Bottom row: cell types without it. Black line above the grey band = shifts more than random genes",
+         subtitle = subtitle,
          x = "site BIO1, mean annual temperature (C)", y = "WDP: weighted change in minor-allele frequency",
-         caption = "Bracketed: Stage A tier. z vs random genes: rotation of the expression weights along the genome; z vs shuffled sites: BIO1 permuted across sites.")
+         caption = paste0(sprintf("Stage A q (worse of matched and circular null): ** q <= %.2f, * q <= %.2f, no star = q > %.2f.\n", significant_q, relaxed_q, relaxed_q), "z vs random genes: rotation of the expression weights along the genome; z vs shuffled sites: BIO1 permuted across sites."))
 }
 non_signal <- c("Phloem", "Vascular", "Developing ovule", "Dividing")
 panel_types <- if ("Xylem" %in% colnames(celltype_wdp[[policy]]$site_scores)) c("Guard", "Stele", "Mature silique", "Phloem", "Vascular", "Xylem") else
@@ -110,6 +112,19 @@ The same with the policy switched (`r policy_words[[setdiff(c("include", "exclud
 ```{r wdp_signal_vs_nonsignal_other_policy, fig.width=12, fig.height=7.4}
 other_policy <- setdiff(c("include", "exclude"), policy)
 plot_wdp_panels(celltype_wdp[[other_policy]], c("Guard", "Stele", "Mature silique", non_signal[1:3]), other_policy)
+```
+
+## All cell types passing the relaxed threshold
+
+The same panels for every cell type with Stage A q ≤ `r relaxed_q` under both nulls (suspect columns `r policy_words[[policy]]`).
+
+```{r wdp_relaxed_celltypes, fig.width=14, fig.height=7.8}
+tiers <- stage_tier(policy)
+relaxed_types <- names(tiers)[tiers %in% c("significant", "relaxed")]
+relaxed_types <- relaxed_types[order(tiers[relaxed_types] != "significant")]
+relaxed_types <- intersect(relaxed_types, colnames(celltype_wdp[[policy]]$site_scores))
+plot_wdp_panels(celltype_wdp[[policy]], relaxed_types, policy, ncol = 4,
+                subtitle = "Cell types passing the relaxed Stage A threshold. Black line above the grey band = shifts more than random genes")
 ```
 
 ## All cell types against both controls

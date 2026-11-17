@@ -67,14 +67,14 @@ boxes <- data.frame(
   x     = c(1, 2.6, 1, 2.6, 4.2, 4.2, 5.8),
   y     = c(3, 3, 1.6, 1.6, 2.3, 0.6, 1.45),
   title = c("Single-cell atlas", "Cell-type weights", "GrENE-net LFMM scan", "Gene lead SNPs",
-            "Stage A: enrichment", "Allele frequencies", "Stage B: climate score"),
+            "Stage A: enrichment", "Allele frequencies", "Stage B: CCA score"),
   body  = c(sprintf("GSE226097, 10 organ|stage files\n%d cell types after QC", ncol(atlas_normalized$tpm_pooled)),
             sprintf("W = tau x share\n%s genes weighted", format(nrow(stage_a_results$include$weights), big.mark = ",")),
             sprintf("BIO1, %s SNPs\nlambda = %.2f, calibrated z", format(nrow(gea_results$gea), big.mark = ","), gea_results$inflation_factor),
             sprintf("gene +/- 1 kb, max |z|\n%s genes, %s lead SNPs", format(nrow(gene_stat), big.mark = ","), format(uniqueN(gene_stat$lead_snp), big.mark = ",")),
             sprintf("2 nulls x %s permutations\n%s pass", format(n_permutations, big.mark = ","), paste(stage_a_results$include$passing, collapse = " + ")),
             sprintf("hapFIRE, un-switched\n%d plots, %d sites", nrow(analysed_samples), length(unique(analysed_samples$site))),
-            "PS = sum W z dp / sum W\nper plot, per cell type"),
+            "CCA = sum W z dp / sum W\nper plot, per cell type"),
   focus = c(FALSE, FALSE, FALSE, FALSE, TRUE, FALSE, TRUE))
 arrows <- data.frame(from = c("atlas", "weights", "scan", "genes", "genes", "freq", "stage_a"),
                      to   = c("weights", "stage_a", "genes", "stage_a", "freq", "stage_b", "stage_b"))
@@ -98,7 +98,7 @@ ggplot() +
   geom_text(data = boxes, aes(x = x, y = y - 0.12, label = body), size = 3.3, colour = ink_secondary, lineheight = 0.95) +
   scale_colour_manual(values = c(`TRUE` = col_focus, `FALSE` = axis_ink), guide = "none") +
   coord_cartesian(xlim = c(0.25, 6.55), ylim = c(0.1, 3.5), expand = FALSE) +
-  labs(title = "From single-cell expression to a cell-type-partitioned polygenic climate score",
+  labs(title = "From single-cell expression to a cell type-resolved\nclimate association (CCA) score",
        subtitle = "Stage A gates which cell types carry BIO1 signal; Stage B scores every GrENE-net plot on them") +
   theme_void(base_size = 15) +
   theme(plot.background = element_rect(fill = surface, colour = NA),
@@ -329,7 +329,7 @@ wrap_plots(panels, widths = if (length(panels) == 2) c(1.2, 1) else 1) +
                   theme = theme_talk(14))
 ```
 
-# 8. Stage B: polygenic climate scores per plot
+# 8. Stage B: CCA scores per plot
 
 ```{r stage_b_site_scores, fig.height=5.4}
 site_summary <- stage_b$site_summary
@@ -345,7 +345,7 @@ site_plot <- ggplot(site_summary, aes(bio1, .data[[score_column]])) +
   geom_smooth(method = "lm", se = FALSE, colour = ink_secondary, linewidth = 0.6, formula = y ~ x) +
   geom_point(aes(fill = bio1), shape = 21, colour = surface, stroke = 0.6, size = 3.4) +
   scale_fill_bio1() +
-  labs(x = "site BIO1, mean annual temperature (C)", y = "polygenic climate score",
+  labs(x = "site BIO1, mean annual temperature (C)", y = "CCA score",
        subtitle = sprintf("Coloured = site means (r = %.2f); grey = individual plots", r_site))
 selection_plot <- ggplot(plot_summary, aes(genomewide, .data[[score_column]])) +
   geom_abline(slope = 1, intercept = 0, colour = axis_ink, linewidth = 0.5) +
@@ -358,7 +358,7 @@ site_plot + selection_plot + plot_layout(widths = c(1.5, 1), guides = "collect")
   plot_annotation(title = sprintf("Plot scores for the %s cell types (%s) track site temperature",
                                   rule, paste(stage_b$selected_cell_types[[rule]], collapse = " + ")),
                   subtitle = "Expected by construction: z and allele changes come from the same plots (descriptive, not a validation)",
-                  caption = "PS = sum_g W z dp / sum_g W; dp = change in lead-SNP frequency from the founders; mean over the selected cell types.",
+                  caption = "CCA = sum_g W z dp / sum_g W; dp = change in lead-SNP frequency from the founders; mean over the selected cell types.",
                   theme = theme_talk(14))
 ```
 
@@ -394,16 +394,16 @@ ggplot(site_summary, aes(bio1, .data[[score_column]])) +
   geom_smooth(method = "lm", se = FALSE, colour = ink_secondary, linewidth = 0.6, formula = y ~ x) +
   geom_point(aes(fill = bio1), shape = 21, colour = surface, stroke = 0.6, size = 4) +
   scale_fill_bio1() +
-  labs(title = sprintf("Polygenic climate score by site (%s cell types: %s)", rule,
+  labs(title = sprintf("CCA score by site (%s cell types: %s)", rule,
                        paste(stage_b$selected_cell_types[[rule]], collapse = " + ")),
        subtitle = sprintf("Site means coloured by mean annual temperature (r = %.2f); grey = individual plots", r_site),
-       x = "site BIO1, mean annual temperature (C)", y = "polygenic climate score",
+       x = "site BIO1, mean annual temperature (C)", y = "CCA score",
        caption = "Tracks temperature by construction: z and allele changes come from the same plots (descriptive, not a validation).")
 ```
 
 # 9. Stage B per cell type
 
-The score for each cell type on its own, PS(j, c), plotted against site BIO1 in the same layout as section 8: grey = individual plots, coloured = site means (blue = cold, red = warm), line = least-squares fit to the site means. All panels share one y-axis so the cell types can be compared directly. Panel titles give the Stage A q-values (matched / circular).
+The score for each cell type on its own, CCA(j, c), plotted against site BIO1 in the same layout as section 8: grey = individual plots, coloured = site means (blue = cold, red = warm), line = least-squares fit to the site means. All panels share one y-axis so the cell types can be compared directly. Panel titles give the Stage A q-values (matched / circular).
 
 ```{r stage_b_celltype_helpers}
 stage_a_lookup <- stage_b$stage_a_table
@@ -419,7 +419,7 @@ celltype_long <- function(score_matrix, cell_types) {
   }))
 }
 plot_celltype_scores <- function(plot_scores, title, subtitle, y_label, ncol,
-                                 caption = "PS = sum_g W(g,c) z(g) dp(g) / sum_g W(g,c) for one cell type c; dp = change in lead-SNP frequency from the founders. Panel q: Stage A matched / circular.") {
+                                 caption = "CCA = sum_g W(g,c) z(g) dp(g) / sum_g W(g,c) for one cell type c; dp = change in lead-SNP frequency from the founders. Panel q: Stage A matched / circular.") {
   plot_scores$cell_type <- factor(plot_scores$cell_type, levels = unique(plot_scores$cell_type))   # Stage A order
   site_scores <- aggregate(score ~ cell_type + site + bio1, data = plot_scores, FUN = mean)
   site_r <- do.call(rbind, lapply(split(site_scores, site_scores$cell_type), function(rows)
@@ -444,9 +444,9 @@ plot_celltype_scores <- function(plot_scores, title, subtitle, y_label, ncol,
 ```{r stage_b_pcs_significant, fig.height=5.2}
 significant_types <- stage_b$selected_cell_types$significant
 plot_celltype_scores(celltype_long(stage_b$scores$significant, significant_types),
-                     title = "Polygenic climate score per cell type: Guard and Stele",
+                     title = "CCA score per cell type: Guard and Stele",
                      subtitle = "Each cell type scored on its own; scores track site temperature by construction",
-                     y_label = "polygenic climate score", ncol = 2)
+                     y_label = "CCA score", ncol = 2)
 ```
 
 ## Relaxed set (q <= 0.25 under both nulls; exploratory)
@@ -454,9 +454,9 @@ plot_celltype_scores(celltype_long(stage_b$scores$significant, significant_types
 ```{r stage_b_pcs_relaxed, fig.width=12, fig.height=7.4}
 relaxed_types <- stage_b$selected_cell_types$relaxed
 plot_celltype_scores(celltype_long(stage_b$scores$relaxed, relaxed_types),
-                     title = sprintf("Polygenic climate score for the %d cell types passing the relaxed threshold", length(relaxed_types)),
+                     title = sprintf("CCA score for the %d cell types passing the relaxed threshold", length(relaxed_types)),
                      subtitle = sprintf("q <= %.2f under both Stage A nulls (exploratory; ordered by Stage A circular z)", relaxed_q),
-                     y_label = "polygenic climate score", ncol = 4)
+                     y_label = "CCA score", ncol = 4)
 ```
 
 How similar are these per-cell-type scores across plots? (Pearson r between cell types, all 355 plots.)
@@ -472,7 +472,7 @@ plot_celltype_scores(celltype_long(stage_b$specific$relaxed, relaxed_types),
                      title = "Relaxed set, genome-wide signal removed: what is specific to each cell type",
                      subtitle = "Score minus the genome-wide reference score; not yet validated",
                      y_label = "score minus genome-wide", ncol = 4,
-                     caption = "PS(c) minus the genome-wide reference score (all cell types' weights together). Panel q: Stage A matched / circular.")
+                     caption = "CCA(c) minus the genome-wide reference score (all cell types' weights together). Panel q: Stage A matched / circular.")
 ```
 
 # Key numbers

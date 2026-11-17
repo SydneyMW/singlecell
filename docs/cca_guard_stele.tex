@@ -4,31 +4,31 @@
 
 \begin{document}
 
-\section*{Polygenic climate score: Guard and Stele}
+\section*{CCA score: Guard and Stele}
 
 For plot $j$:
 \begin{align}
-PS_{j,\mathrm{Guard}} &= \frac{\sum_{g} W'_{g,\mathrm{Guard}}\, z_g\, \Delta p_{jg}}{\sum_{g} W'_{g,\mathrm{Guard}}}, \\[6pt]
-PS_{j,\mathrm{Stele}} &= \frac{\sum_{g} W'_{g,\mathrm{Stele}}\, z_g\, \Delta p_{jg}}{\sum_{g} W'_{g,\mathrm{Stele}}}, \\[6pt]
-PRS_j &= \frac{1}{2}\left( PS_{j,\mathrm{Guard}} + PS_{j,\mathrm{Stele}} \right),
+\mathrm{CCA}_{j,\mathrm{Guard}} &= \frac{\sum_{g} W'_{g,\mathrm{Guard}}\, z_g\, \Delta p_{jg}}{\sum_{g} W'_{g,\mathrm{Guard}}}, \\[6pt]
+\mathrm{CCA}_{j,\mathrm{Stele}} &= \frac{\sum_{g} W'_{g,\mathrm{Stele}}\, z_g\, \Delta p_{jg}}{\sum_{g} W'_{g,\mathrm{Stele}}}, \\[6pt]
+\mathrm{CCA}_{j,P} &= \frac{1}{2}\left( \mathrm{CCA}_{j,\mathrm{Guard}} + \mathrm{CCA}_{j,\mathrm{Stele}} \right),
 \end{align}
 where $\Delta p_{jg} = p_{jg} - p^{0}_{g}$ and $W'_{gc} = W_{gc} / n_{b(g)}$.
 
 \noindent Site mean, for the $n_s$ plots at site $s$:
 \begin{equation}
-\overline{PRS}_s = \frac{1}{n_s} \sum_{j \in s} PRS_j
+\overline{\mathrm{CCA}}_{s,P} = \frac{1}{n_s} \sum_{j \in s} \mathrm{CCA}_{j,P}
 \end{equation}
 
 \noindent where
 \begin{itemize}
-  \item $PS_{j,c}$: score of plot $j$ for cell type $c$.
+  \item $\mathrm{CCA}_{j,c}$: score of plot $j$ for cell type $c$.
   \item $W'_{gc}$: weight of gene $g$ for cell type $c$ after the LD-block split.
   \item $n_{b(g)}$: number of genes whose lead SNP falls in the same LD block as gene $g$'s.
   \item $z_g$: signed calibrated $z$-score of gene $g$'s lead SNP.
   \item $\Delta p_{jg}$: change in that allele's frequency in plot $j$ since the founders.
   \item $p_{jg}$, $p^{0}_{g}$: allele frequency in plot $j$ and in the founders.
-  \item $PRS_j$: equal-weight mean of the two cell-type scores for plot $j$.
-  \item $\overline{PRS}_s$: mean of $PRS_j$ over the $n_s$ plots at site $s$.
+  \item $\mathrm{CCA}_{j,P}$: equal-weight mean of the two cell-type scores for plot $j$.
+  \item $\overline{\mathrm{CCA}}_{s,P}$: mean of $\mathrm{CCA}_{j,P}$ over the $n_s$ plots at site $s$.
 \end{itemize}
 
 \end{document}

@@ -1,4 +1,4 @@
-# Formulas: cell-type-partitioned polygenic climate score
+# Formulas: cell type-resolved climate association (CCA) score
 
 This document gives every formula used in the pipeline. For each step it shows the formula, lists its components, explains how it is built and how to read it, and flags the **design choices** (switches in `config.R`, or fixed choices that could reasonably be made differently). Step numbers follow the pipeline stages in `scripts/`.
 
@@ -15,7 +15,7 @@ The narrative of results is in [ANALYSIS_SUMMARY.md](ANALYSIS_SUMMARY.md); the s
 6. [Stage A: cell-type enrichment (stage 08)](#6-stage-a-cell-type-enrichment-stage-08)
 7. [Cell-type direction score without delta p (stage 08b)](#7-cell-type-direction-score-without-delta-p-stage-08b)
 8. [Allele-frequency inputs and their checks (stage 09)](#8-allele-frequency-inputs-and-their-checks-stage-09)
-9. [Stage B: polygenic climate score (stage 10)](#9-stage-b-polygenic-climate-score-stage-10)
+9. [Stage B: CCA score (stage 10)](#9-stage-b-cca-score-stage-10)
 10. [Genome-wide reference and cell-type-specific score](#10-genome-wide-reference-and-cell-type-specific-score)
 11. [Validation: W x delta p with permuted controls (stage 10b)](#11-validation-w-x-delta-p-with-permuted-controls-stage-10b)
 12. [Validation: enrichment vs allele-frequency shift](#12-validation-enrichment-vs-allele-frequency-shift)
@@ -326,7 +326,7 @@ O = \frac{1}{500} \sum_{i \in \mathrm{top\,500}} \mathbb{1}\left[\mathrm{sign}\l
 
 ---
 
-## 9. Stage B: polygenic climate score (stage 10)
+## 9. Stage B: CCA score (stage 10)
 
 ### 9.1 One lead SNP per LD block
 
@@ -344,26 +344,26 @@ z_g, \Delta p_{jg} \text{ taken at } \arg\max_{i \in \mathrm{leads}(b(g))} |z_i|
 ### 9.2 Score per plot and cell type
 
 ```math
-PS_{j,c} = \frac{\sum_g W'_{gc}\, z_g\, \Delta p_{jg}}{\sum_g W'_{gc}}
+\mathrm{CCA}_{j,c} = \frac{\sum_g W'_{gc}\, z_g\, \Delta p_{jg}}{\sum_g W'_{gc}}
 ```
 
 - $`z_g\, \Delta p_{jg}`$: the lead SNP's frequency change, oriented by its association with BIO1. It is positive when the allele moved the way warmer sites favour, multiplied by the strength of that association.
 - Dividing by $`\sum_g W'_{gc}`$ makes the score a weighted mean, comparable across cell types.
 
-**Interpretation.** How far plot $`j`$'s population moved along cell type $`c`$'s temperature-associated axis. Because $`z_g`$ was estimated from these same plots, every version of $`PS`$ tracks BIO1 by construction: cross-site comparisons are descriptive, not validation.
+**Interpretation.** How far plot $`j`$'s population moved along cell type $`c`$'s temperature-associated axis. Because $`z_g`$ was estimated from these same plots, every version of $`\mathrm{CCA}`$ tracks BIO1 by construction: cross-site comparisons are descriptive, not validation.
 
 **Worked example (significant set).**
 
 ```math
-PS_{j,\mathrm{Guard}} = \frac{\sum_g W'_{g,\mathrm{Guard}}\, z_g\, \Delta p_{jg}}{\sum_g W'_{g,\mathrm{Guard}}}, \qquad
-PS_{j,\mathrm{Stele}} = \frac{\sum_g W'_{g,\mathrm{Stele}}\, z_g\, \Delta p_{jg}}{\sum_g W'_{g,\mathrm{Stele}}}
+\mathrm{CCA}_{j,\mathrm{Guard}} = \frac{\sum_g W'_{g,\mathrm{Guard}}\, z_g\, \Delta p_{jg}}{\sum_g W'_{g,\mathrm{Guard}}}, \qquad
+\mathrm{CCA}_{j,\mathrm{Stele}} = \frac{\sum_g W'_{g,\mathrm{Stele}}\, z_g\, \Delta p_{jg}}{\sum_g W'_{g,\mathrm{Stele}}}
 ```
 
 ### 9.3 Selection rules and summary over cell types
 
 ```math
-PRS_j = \frac{1}{|P|} \sum_{c \in P} PS_{j,c}, \qquad
-\text{e.g. } PRS_j = \tfrac{1}{2}\left(PS_{j,\mathrm{Guard}} + PS_{j,\mathrm{Stele}}\right)
+\mathrm{CCA}_{j,P} = \frac{1}{|P|} \sum_{c \in P} \mathrm{CCA}_{j,c}, \qquad
+\text{e.g. } \mathrm{CCA}_{j,P} = \tfrac{1}{2}\left(\mathrm{CCA}_{j,\mathrm{Guard}} + \mathrm{CCA}_{j,\mathrm{Stele}}\right)
 ```
 
 - $`P`$: the selected cell types: all, significant, or relaxed (section 6.3).
@@ -372,8 +372,8 @@ PRS_j = \frac{1}{|P|} \sum_{c \in P} PS_{j,c}, \qquad
 ### 9.4 Site mean and temperature trend
 
 ```math
-\overline{PRS}_s = \frac{1}{n_s} \sum_{j \in s} PRS_j, \qquad
-\mathrm{slope} = \frac{\sum_s \left(\mathrm{BIO1}_s - \overline{\mathrm{BIO1}}\right)\left(\overline{PRS}_s - \overline{\overline{PRS}}\right)}{\sum_s \left(\mathrm{BIO1}_s - \overline{\mathrm{BIO1}}\right)^2}
+\overline{\mathrm{CCA}}_{s,P} = \frac{1}{n_s} \sum_{j \in s} \mathrm{CCA}_{j,P}, \qquad
+\mathrm{slope} = \frac{\sum_s \left(\mathrm{BIO1}_s - \overline{\mathrm{BIO1}}\right)\left(\overline{\mathrm{CCA}}_{s,P} - \overline{\overline{\mathrm{CCA}}}\right)}{\sum_s \left(\mathrm{BIO1}_s - \overline{\mathrm{BIO1}}\right)^2}
 ```
 
 - $`n_s`$: plots at site $`s`$ (7–12). Trends and correlations are computed on the 31 site means, because BIO1 is a site value.
@@ -381,7 +381,7 @@ PRS_j = \frac{1}{|P|} \sum_{c \in P} PS_{j,c}, \qquad
 ### 9.5 Accession version (not implemented)
 
 ```math
-PS_{a,c} = \frac{\sum_g W'_{gc}\, z_g\, \left(d_{ag} - 2 f_g\right)}{\sum_g W'_{gc}}
+\mathrm{CCA}_{a,c} = \frac{\sum_g W'_{gc}\, z_g\, \left(d_{ag} - 2 f_g\right)}{\sum_g W'_{gc}}
 ```
 
 - $`d_{ag}`$: dosage (0, 1, 2) of the tracked allele in accession $`a`$; $`f_g`$: its frequency in the reference panel. Scoring 1001 Genomes accessions against their home climate would be validation independent of the GrENE-net plots.
@@ -394,27 +394,27 @@ PS_{a,c} = \frac{\sum_g W'_{gc}\, z_g\, \left(d_{ag} - 2 f_g\right)}{\sum_g W'_{
 
 ```math
 R_j = \frac{\sum_g r_g\, z_g\, \Delta p_{jg}}{\sum_g r_g}, \qquad r_g = \sum_c W'_{gc}, \qquad
-PS^{\mathrm{spec}}_{j,c} = PS_{j,c} - R_j
+\mathrm{CCA}^{\mathrm{spec}}_{j,c} = \mathrm{CCA}_{j,c} - R_j
 ```
 
 - $`r_g`$: gene $`g`$'s total weight over all cell types (for share × tau, $`r_g = \tau_g \beta_g`$), so $`R_j`$ is the tau-weighted whole-genome score.
-- $`PS^{\mathrm{spec}}_{j,c}`$: what is specific to cell type $`c`$ beyond the genome-wide signal.
+- $`\mathrm{CCA}^{\mathrm{spec}}_{j,c}`$: what is specific to cell type $`c`$ beyond the genome-wide signal.
 
 **Why it is needed.** Each gene's weights sum to its tau, so every cell type's score is dominated by the same broadly weighted genes: per-cell-type scores correlate 0.990–0.997 with each other and 0.998 with $`R_j`$.
 
 **Worked example.**
 
 ```math
-PS^{\mathrm{spec}}_{j,\mathrm{Stele}} = \sum_g \left(\omega_{g,\mathrm{Stele}} - \rho_g\right) z_g\, \Delta p_{jg}, \qquad
+\mathrm{CCA}^{\mathrm{spec}}_{j,\mathrm{Stele}} = \sum_g \left(\omega_{g,\mathrm{Stele}} - \rho_g\right) z_g\, \Delta p_{jg}, \qquad
 \omega_{gc} = \frac{W'_{gc}}{\sum_{g'} W'_{g'c}}, \qquad \rho_g = \frac{r_g}{\sum_{g'} r_{g'}}
 ```
 
-$`PS^{\mathrm{spec}}`$ is a **contrast**: non-zero only if the genes Stele up-weights relative to the genome-wide weighting ($`\omega > \rho`$) behave differently from those it down-weights.
+$`\mathrm{CCA}^{\mathrm{spec}}`$ is a **contrast**: non-zero only if the genes Stele up-weights relative to the genome-wide weighting ($`\omega > \rho`$) behave differently from those it down-weights.
 
 ### 10.2 Gene-level decomposition of the temperature trend (exploratory; scratch analysis)
 
 ```math
-\mathrm{slope}\left(\overline{PS}^{\mathrm{spec}}_{s,c} \sim \mathrm{BIO1}_s\right) = \sum_g \left(\omega_{gc} - \rho_g\right) a_g, \qquad
+\mathrm{slope}\left(\overline{\mathrm{CCA}}^{\mathrm{spec}}_{s,c} \sim \mathrm{BIO1}_s\right) = \sum_g \left(\omega_{gc} - \rho_g\right) a_g, \qquad
 a_g = \frac{\mathrm{cov}_s\left(\overline{z_g \Delta p_{sg}}, \mathrm{BIO1}_s\right)}{\mathrm{var}_s\left(\mathrm{BIO1}_s\right)}
 ```
 

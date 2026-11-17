@@ -1,5 +1,5 @@
 # =============================================================================
-# 10_stage_b_scores.R -- Stage B: signed per-plot polygenic climate score for the selected cell types
+# 10_stage_b_scores.R -- Stage B: signed per-plot CCA score for the selected cell types
 # In:  data/final/stage_a_results.rds (08), data/intermediate/gene_snp/gene_stat.rds (07),
 #      data/intermediate/grene/gea_calibrated.rds, analysed_samples.rds (05),
 #      data/intermediate/deltas/lfmm_allele_freq_lead_snps.csv (09c), founder_allele_freq.csv (09a)
@@ -8,7 +8,7 @@
 #      data/final/stage_b_plot_summary_<policy>.csv   one row per plot
 #      data/final/stage_b_site_summary_<policy>.csv   one row per site
 #
-# PS(j, c) = sum_g W(g,c) z(g) dp(j,g) / sum_g W(g,c),   dp(j,g) = p(j,g) - p0(g)
+# CCA(j, c) = sum_g W(g,c) z(g) dp(j,g) / sum_g W(g,c),   dp(j,g) = p(j,g) - p0(g)
 #   W: Stage A weights (x block weight when one_lead_snp_per_block); z: signed calibrated z of the lead SNP.
 # Three selection rules: all; significant (q <= significant_q under both nulls); relaxed (q <= relaxed_q).
 # Per-plot summary = mean (not sum) over the selected cell types. Scores track site BIO1 by construction.

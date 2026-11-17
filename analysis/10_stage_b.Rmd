@@ -1,5 +1,5 @@
 ---
-title: "10 Stage B: polygenic climate scores per plot"
+title: "10 Stage B: CCA scores per plot"
 output:
   html_document:
     toc: true
@@ -9,7 +9,7 @@ output:
 **Reads:** `data/final/stage_b_scores_<policy>.rds` (script 10) and `data/intermediate/deltas/frequency_input_checks.rds` (script 09c).
 **Writes:** figures only, as `figures/10_<chunk>-N.png`.
 
-**Score.** PS(j, c) = sum_g W(g,c) z(g) dp(j,g) / sum_g W(g,c), with dp(j,g) = p(j,g) - p0(g).
+**Score.** CCA(j, c) = sum_g W(g,c) z(g) dp(j,g) / sum_g W(g,c), with dp(j,g) = p(j,g) - p0(g).
 
 - W(g,c): the Stage A weight (times the block weight when `one_lead_snp_per_block`).
 - z(g): the signed calibrated z of the gene's lead SNP.

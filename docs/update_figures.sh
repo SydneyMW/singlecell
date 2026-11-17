@@ -21,6 +21,7 @@ figures=(
   08_direction_by_celltype-1.png
   08_direction_vs_enrichment-1.png
   10b_wdp_signal_vs_nonsignal-1.png
+  10b_wdp_relaxed_celltypes-1.png
   10b_wdp_all_celltypes-1.png
   10b_enrichment_vs_wdp-1.png
   10b_xylem_measures-1.png
