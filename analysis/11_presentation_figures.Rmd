@@ -490,3 +490,98 @@ data.frame(
             paste(stage_a_results$include$passing, collapse = ", "), nrow(plot_summary),
             length(unique(plot_summary$site)), sprintf("%.3f", frequency_checks$orientation_share)))
 ```
+
+# 10. Simple summaries: enrichment, direction, and the two together
+
+All three use the same cell types, weights and the circular (genome-rotation) null, and show a z-score: 0 = what random genes with the same weights give. Stars give the Stage A tier (\*\* q ≤ `r significant_q`, \* q ≤ `r relaxed_q`, both nulls). The direction axis carries a cold-to-warm colour bar. The `_deck` versions drop the title, subtitle, caption and legend so the slide text stays editable.
+
+```{r simple_helpers}
+simple_data <- local({
+  e <- stage_a_results[[stage_a_policy]]$table
+  d <- readRDS(paths$celltype_direction)[[stage_a_policy]]$table
+  x <- merge(data.frame(cell_type = e$cell_type, enrich_z = e$z_circular, worst_q = pmax(e$q_matched, e$q_circular)),
+             data.frame(cell_type = d$cell_type, direction_z = d$z_circular, direction_q = pmax(d$q_matched, d$q_circular)), by = "cell_type")
+  x$tier  <- factor(ifelse(x$worst_q <= significant_q, "significant", ifelse(x$worst_q <= relaxed_q, "relaxed", "not supported")), levels = names(tier_colors))
+  x$label <- paste0(x$cell_type, c(significant = " **", relaxed = " *", `not supported` = "")[as.character(x$tier)])
+  x
+})
+tier_fill <- scale_fill_manual(values = tier_colors, drop = FALSE, name = NULL,
+                               labels = c(significant = "** Stage A q <= 0.05", relaxed = "* Stage A q <= 0.25", `not supported` = "no star"))
+temp_ramp <- grDevices::as.raster(matrix(grDevices::colorRampPalette(bio1_colours)(200), nrow = 1))
+bare <- function(p) p + labs(title = NULL, subtitle = NULL, caption = NULL) + theme(legend.position = "none")
+dir_lim <- c(-2.8, 2.8); sc_lim <- c(-3, 3)
+
+simple_bars <- function(column, title, subtitle, xlab, caption, xlim, temperature_bar = FALSE) {
+  d <- simple_data; d$label <- factor(d$label, levels = d$label[order(d[[column]])])
+  p <- ggplot(d, aes(.data[[column]], label, fill = tier)) +
+    annotate("rect", xmin = -2, xmax = 2, ymin = -Inf, ymax = Inf, fill = "#efeee8") +
+    geom_vline(xintercept = 0, colour = ink_secondary, linewidth = 0.5) +
+    geom_col(width = 0.7) + tier_fill +
+    labs(title = title, subtitle = subtitle, x = xlab, y = NULL, caption = caption) +
+    theme(panel.grid.major.y = element_blank())
+  if (temperature_bar) {   # cold-to-warm strip below the bars, labelled at its ends
+    p <- p + annotation_raster(temp_ramp, xmin = xlim[1], xmax = xlim[2], ymin = -0.55, ymax = 0) +
+      annotate("text", x = xlim, y = -1.05, label = c("leans cold", "leans warm"), hjust = c(0, 1), size = 3.6,
+               colour = c(bio1_colours[1], bio1_colours[3]), fontface = "bold") +
+      coord_cartesian(xlim = xlim, ylim = c(-1.3, nrow(d) + 0.6), expand = FALSE)
+  } else p <- p + coord_cartesian(xlim = xlim)
+  p
+}
+
+p_simple_enrichment <- simple_bars("enrich_z",
+  title = "Enrichment: are a cell type's genes more strongly linked to temperature?",
+  subtitle = "Right of 0 = stronger association than random genes (ignores which allele or direction)",
+  xlab = "enrichment z (vs genes rotated along the genome)", xlim = c(-2.2, 4),
+  caption = "Shaded band: |z| < 2. Test: one-sided permutation, 10,000 rotations; must also pass an expression-matched null.")
+p_simple_direction <- simple_bars("direction_z", temperature_bar = TRUE, xlim = dir_lim,
+  title = "Direction: do a cell type's rare alleles lean warm or cold?",
+  subtitle = "0 = the genome-wide lean; right = leans warmer than random genes, left = colder",
+  xlab = "direction z (vs genes rotated along the genome)",
+  caption = sprintf("Shaded band: |z| < 2. Test: two-sided permutation, 10,000 rotations. No cell type passes correction (smallest q = %.2f).",
+                    min(simple_data$direction_q)))
+
+r_sd <- cor(simple_data$enrich_z, simple_data$direction_z)
+p_simple_scatter <- ggplot(simple_data, aes(enrich_z, direction_z)) +
+  annotate("rect", xmin = -2, xmax = 2, ymin = -2, ymax = 2, fill = "#efeee8") +
+  annotation_raster(grDevices::as.raster(matrix(rev(grDevices::colorRampPalette(bio1_colours)(200)), ncol = 1)),
+                    xmin = -2.55, xmax = -2.4, ymin = sc_lim[1], ymax = sc_lim[2]) +
+  annotate("text", x = -2.33, y = c(-2.9, 2.9), label = c("cold", "warm"), hjust = 0, vjust = c(0, 1), size = 3.6, fontface = "bold",
+           colour = c(bio1_colours[1], bio1_colours[3])) +
+  geom_hline(yintercept = 0, colour = axis_ink) + geom_vline(xintercept = 0, colour = axis_ink) +
+  annotate("text", x = c(4, 4, -1.9, -1.9), y = c(2.75, -2.75, 2.75, -2.75), hjust = c(1, 1, 0, 0), size = 3.6, colour = ink_secondary, fontface = "italic",
+           label = c("stronger, leans warm", "stronger, leans cold", "weaker, leans warm", "weaker, leans cold")) +
+  geom_point(aes(fill = tier), shape = 21, colour = "#0b0b0b", stroke = 0.4, size = 3.6) +
+  ggrepel::geom_text_repel(data = subset(simple_data, tier != "not supported" | abs(direction_z) >= 1.5 | abs(enrich_z) >= 1.5),
+                           aes(label = label), size = 3.6, colour = "#0b0b0b", min.segment.length = 0.2, seed = 1, ylim = c(-2.55, 2.55)) +
+  tier_fill + coord_cartesian(xlim = c(-2.55, 4), ylim = sc_lim, expand = FALSE) +
+  labs(title = "Enrichment and direction are different questions",
+       subtitle = sprintf("Each dot is one cell type; r = %.2f. Only Guard is high on both", r_sd),
+       x = "enrichment z (how strong)", y = "direction z (which way)",
+       caption = "Shaded square: both |z| < 2. Both z-scores use the genome-rotation null.")
+```
+
+```{r simple_enrichment, fig.width=9, fig.height=7}
+p_simple_enrichment
+```
+
+```{r simple_direction, fig.width=9, fig.height=7.4}
+p_simple_direction
+```
+
+```{r simple_direction_vs_enrichment, fig.width=9, fig.height=7.4}
+p_simple_scatter
+```
+
+Versions for the slide deck (text lives on the slide):
+
+```{r simple_enrichment_deck, fig.width=8, fig.height=6}
+bare(p_simple_enrichment)
+```
+
+```{r simple_direction_deck, fig.width=8, fig.height=6.3}
+bare(p_simple_direction)
+```
+
+```{r simple_direction_vs_enrichment_deck, fig.width=8, fig.height=6.3}
+bare(p_simple_scatter)
+```
