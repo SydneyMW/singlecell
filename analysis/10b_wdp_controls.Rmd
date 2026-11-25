@@ -7,7 +7,7 @@ output:
 ---
 
 **Reads:** `data/final/celltype_wdp.rds` (script 10b), `data/final/xylem_check.rds` (script 10c), `data/final/stage_a_results.rds` (script 08).
-**Writes:** figures only, as `figures/10b_<chunk>-N.png`.
+**Writes:** figures only, as `figures/10b_<chunk>.png` (a chunk with several figures adds -1, -2, ...).
 
 Meeting feedback (14 Nov 2026): redo the score visualization as W × Δp across BIO1, with permuted controls (permute Δp or W), comparing Guard and Stele with cell types that carry no Stage A signal; and check the Xylem reversal relative to the grant's preliminary analysis.
 
@@ -21,19 +21,10 @@ celltype_wdp    <- readRDS(wdp_path)
 xylem_check     <- readRDS(xylem_path)
 stage_a_results <- readRDS(paths$stage_a)
 
-col_focus <- "#2a78d6"; col_contrast <- "#eb6834"; col_context <- "#898781"; axis_ink <- "#c3c2b7"; ink_secondary <- "#52514e"
-tier_colors <- c(significant = "#1c5cab", relaxed = "#86b6ef", `not supported` = "#b9b8b2")
-theme_set(theme_minimal(base_size = 13) +
-          theme(panel.grid.minor = element_blank(), panel.grid.major = element_line(colour = "#e1e0d9", linewidth = 0.3),
-                plot.title.position = "plot", plot.caption.position = "plot", legend.position = "top", legend.justification = "left",
-                plot.title = element_text(face = "bold"), plot.subtitle = element_text(colour = ink_secondary),
-                plot.caption = element_text(colour = col_context, hjust = 0), strip.text = element_text(face = "bold", hjust = 0)))
+theme_set(theme_analysis())   # plotting functions and theme: R/figures.R
 policy <- stage_a_policy   # set in config.R (suspect_columns_policy)
-policy_words <- c(include = "included", exclude = "excluded")
-stage_tier <- function(policy) {
-  t <- stage_a_results[[policy]]$table; worst_q <- pmax(t$q_matched, t$q_circular)
-  setNames(ifelse(worst_q <= significant_q, "significant", ifelse(worst_q <= relaxed_q, "relaxed", "not supported")), t$cell_type)
-}
+policy_words <- fig_policy_words
+stage_tier <- function(policy) stage_tiers(stage_a_results, policy)
 ```
 
 # W × Δp across BIO1
@@ -69,49 +60,17 @@ lapply(celltype_wdp[c("include", "exclude")], function(r) { t <- r$table[, show]
 Each panel: site means (dots, coloured by BIO1) and their least-squares line; the grey band is the 95% envelope of lines from 2,000 random gene sets with the same weights (permute W), and the dashed line is its median. A cell type whose line sits above the band shifts more with temperature than random genes do.
 
 ```{r wdp_signal_vs_nonsignal, fig.width=12, fig.height=7.4}
-plot_wdp_panels <- function(r, cell_types, policy_label, ncol = 3,
-                            subtitle = "Top row: cell types with Stage A signal. Bottom row: cell types without it. Black line above the grey band = shifts more than random genes") {
-  tab <- r$table
-  sites <- data.frame(site_bio1 = r$site_bio1)
-  points <- do.call(rbind, lapply(cell_types, function(ct) data.frame(cell_type = ct, bio1 = r$site_bio1, score = r$site_scores[, ct])))
-  bands  <- do.call(rbind, lapply(cell_types, function(ct) cbind(cell_type = ct, r$envelope[[ct]])))
-  labels <- tab[match(cell_types, tab$cell_type), ]
-  labels$text <- sprintf("vs random genes: z = %.1f (q = %.2f)\nvs shuffled sites: z = %.1f", labels$z_w, labels$q_w, labels$z_site)
-  stars <- c(significant = " **", relaxed = " *", `not supported` = "")
-  title_of <- setNames(paste0(cell_types, stars[stage_tier(policy_label)[cell_types]]), cell_types)
-  for (d in c("points", "bands", "labels")) { x <- get(d); x$cell_type <- factor(title_of[x$cell_type], levels = title_of); assign(d, x) }
-  line_names <- c(observed = "this cell type (fit to site means)", null = "random gene sets: median (band = 95%)")
-  ggplot(points, aes(bio1, score)) +
-    geom_ribbon(data = bands, aes(x = bio1, ymin = lo, ymax = hi), inherit.aes = FALSE, fill = "#e9e8e3") +
-    geom_point(aes(fill = bio1), shape = 21, colour = "#fcfcfb", stroke = 0.5, size = 2.6, alpha = 0.85) +
-    geom_line(data = bands, aes(x = bio1, y = mid, colour = line_names[["null"]], linetype = line_names[["null"]]),
-              inherit.aes = FALSE, linewidth = 0.9) +
-    geom_smooth(aes(colour = line_names[["observed"]], linetype = line_names[["observed"]]),
-                method = "lm", se = FALSE, linewidth = 1.5, formula = y ~ x) +
-    scale_colour_manual(values = setNames(c("#0b0b0b", "#898781"), line_names), name = NULL) +
-    scale_linetype_manual(values = setNames(c("solid", "22"), line_names), name = NULL) +
-    geom_text(data = labels, aes(x = -Inf, y = Inf, label = text), hjust = -0.05, vjust = 1.2, size = 3.1, colour = ink_secondary, lineheight = 0.95) +
-    scale_fill_gradientn(colours = bio1_colours, name = "site BIO1 (C)",
-                         guide = guide_colourbar(barwidth = unit(9, "lines"), barheight = unit(0.5, "lines"), order = 2)) +
-    guides(colour = guide_legend(order = 1, override.aes = list(linewidth = 1.2)), linetype = guide_legend(order = 1)) +
-    facet_wrap(~ cell_type, ncol = ncol) +
-    theme(legend.box = "vertical", legend.spacing.y = unit(0, "pt")) +
-    labs(title = sprintf("Allele-frequency shift (W x delta-p) across temperature, by cell type (suspect columns %s)", policy_words[[policy_label]]),
-         subtitle = subtitle,
-         x = "site BIO1, mean annual temperature (C)", y = "WDP: weighted change in minor-allele frequency",
-         caption = paste0(sprintf("Stage A q (worse of matched and circular null): ** q <= %.2f, * q <= %.2f, no star = q > %.2f.\n", significant_q, relaxed_q, relaxed_q), "z vs random genes: rotation of the expression weights along the genome; z vs shuffled sites: BIO1 permuted across sites."))
-}
 non_signal <- c("Phloem", "Vascular", "Developing ovule", "Dividing")
 panel_types <- if ("Xylem" %in% colnames(celltype_wdp[[policy]]$site_scores)) c("Guard", "Stele", "Mature silique", "Phloem", "Vascular", "Xylem") else
                  c("Guard", "Stele", "Mature silique", non_signal[1:3])
-plot_wdp_panels(celltype_wdp[[policy]], panel_types, policy)
+fig_wdp_panels(celltype_wdp[[policy]], panel_types, stage_tier(policy), policy)
 ```
 
 The same with the policy switched (`r policy_words[[setdiff(c("include", "exclude"), policy)]]` suspect columns). Xylem exists only with the suspect columns included.
 
 ```{r wdp_signal_vs_nonsignal_other_policy, fig.width=12, fig.height=7.4}
 other_policy <- setdiff(c("include", "exclude"), policy)
-plot_wdp_panels(celltype_wdp[[other_policy]], c("Guard", "Stele", "Mature silique", non_signal[1:3]), other_policy)
+fig_wdp_panels(celltype_wdp[[other_policy]], c("Guard", "Stele", "Mature silique", non_signal[1:3]), stage_tier(other_policy), other_policy)
 ```
 
 ## All cell types passing the relaxed threshold
@@ -119,38 +78,15 @@ plot_wdp_panels(celltype_wdp[[other_policy]], c("Guard", "Stele", "Mature siliqu
 The same panels for every cell type with Stage A q ≤ `r relaxed_q` under both nulls (suspect columns `r policy_words[[policy]]`).
 
 ```{r wdp_relaxed_celltypes, fig.width=14, fig.height=7.8}
-tiers <- stage_tier(policy)
-relaxed_types <- names(tiers)[tiers %in% c("significant", "relaxed")]
-relaxed_types <- relaxed_types[order(tiers[relaxed_types] != "significant")]
-relaxed_types <- intersect(relaxed_types, colnames(celltype_wdp[[policy]]$site_scores))
-plot_wdp_panels(celltype_wdp[[policy]], relaxed_types, policy, ncol = 4,
-                subtitle = "Cell types passing the relaxed Stage A threshold. Black line above the grey band = shifts more than random genes")
+relaxed_types <- relaxed_celltypes(stage_a_results, policy, colnames(celltype_wdp[[policy]]$site_scores))
+fig_wdp_panels(celltype_wdp[[policy]], relaxed_types, stage_tier(policy), policy, ncol = 4, show_stats = FALSE,
+               subtitle = "Cell types passing the relaxed Stage A threshold. Black line above the grey band = shifts more than random genes")
 ```
 
 ## All cell types against both controls
 
 ```{r wdp_all_celltypes, fig.width=11, fig.height=7}
-summary_plot <- function(r, policy_label) {
-  d <- r$table; d$tier <- factor(stage_tier(policy_label)[d$cell_type], levels = names(tier_colors))
-  d$cell_type <- factor(d$cell_type, levels = d$cell_type[order(d$slope)])
-  ggplot(d, aes(y = cell_type)) +
-    geom_vline(xintercept = 0, colour = axis_ink) +
-    geom_segment(aes(x = site_null_lo, xend = site_null_hi, yend = cell_type), colour = "#f3d9cc", linewidth = 3, lineend = "round") +
-    geom_segment(aes(x = w_null_lo, xend = w_null_hi, yend = cell_type), colour = "#d9d8d2", linewidth = 3, lineend = "round") +
-    geom_point(aes(x = w_null_mean), shape = 124, size = 4.5, colour = "#6b6a66") +
-    geom_segment(aes(x = w_null_mean, xend = slope, yend = cell_type), colour = ink_secondary, linewidth = 0.4) +
-    geom_point(aes(x = slope, fill = tier), shape = 21, colour = "#0b0b0b", stroke = 0.6, size = 3.4) +
-    scale_fill_manual(values = tier_colors, drop = FALSE, name = "Stage A tier") +
-    labs(title = sprintf("Suspect columns %s", policy_words[[policy_label]]), x = "slope of site-mean WDP on BIO1 (per C)", y = NULL) +
-    theme(panel.grid.major.y = element_blank())
-}
-other <- setdiff(c("include", "exclude"), policy)
-(summary_plot(celltype_wdp[[policy]], policy) + summary_plot(celltype_wdp[[other]], other)) +
-  plot_layout(guides = "collect") +
-  plot_annotation(title = "Slope of W x delta-p on BIO1 per cell type, against both controls",
-                  caption = "Dot: observed slope. Grey bar: 95% of random gene sets (permute W); tick = its centre; thin line = distance from it.\nOrange bar: 95% with BIO1 shuffled across sites (permute delta-p), centred on 0.",
-                  theme = theme(plot.title = element_text(face = "bold", size = 15), plot.caption = element_text(colour = col_context, hjust = 0))) &
-  theme(legend.position = "bottom")
+fig_wdp_all_celltypes(celltype_wdp, stage_a_results, policy)
 ```
 
 ## Enrichment (Stage A) vs allele-frequency shift (W × Δp)
@@ -162,30 +98,7 @@ One point per cell type. **x:** Stage A enrichment z (unsigned |z| percentile, c
 - **Top left:** extra shift without scan enrichment.
 
 ```{r enrichment_vs_wdp, fig.width=12, fig.height=6.4}
-enrichment_vs_wdp <- function(policy_label) {
-  a <- stage_a_results[[policy_label]]$table; w <- celltype_wdp[[policy_label]]$table
-  d <- data.frame(cell_type = a$cell_type, enrichment_z = a$z_circular, wdp_z = w$z_w[match(a$cell_type, w$cell_type)],
-                  tier = factor(stage_tier(policy_label)[a$cell_type], levels = names(tier_colors)), policy = policy_words[[policy_label]])
-  d$label <- ifelse(d$tier != "not supported" | abs(d$wdp_z) >= 1.5 | abs(d$enrichment_z) >= 1.5, d$cell_type, NA)
-  d
-}
-d <- rbind(enrichment_vs_wdp(policy), enrichment_vs_wdp(setdiff(c("include", "exclude"), policy)))
-d$policy <- factor(paste("suspect columns", d$policy), levels = unique(paste("suspect columns", d$policy)))
-cor_text <- data.frame(policy = factor(levels(d$policy), levels = levels(d$policy)),
-                       r = sapply(levels(d$policy), function(p) with(subset(d, policy == p), cor(enrichment_z, wdp_z))))
-ggplot(d, aes(enrichment_z, wdp_z)) +
-  geom_hline(yintercept = 0, colour = axis_ink) + geom_vline(xintercept = 0, colour = axis_ink) +
-  geom_hline(yintercept = c(-2, 2), colour = axis_ink, linetype = "dotted") + geom_vline(xintercept = c(-2, 2), colour = axis_ink, linetype = "dotted") +
-  geom_point(aes(fill = tier), shape = 21, colour = "#0b0b0b", stroke = 0.5, size = 3.4) +
-  geom_text_repel(aes(label = label), size = 3.3, colour = ink_secondary, min.segment.length = 0, segment.colour = axis_ink,
-                  box.padding = 0.4, na.rm = TRUE, seed = 1) +
-  geom_text(data = cor_text, aes(x = -Inf, y = Inf, label = sprintf("r = %.2f", r)), hjust = -0.2, vjust = 1.5, size = 3.6, colour = ink_secondary) +
-  scale_fill_manual(values = tier_colors, drop = FALSE, name = "Stage A tier") +
-  facet_wrap(~ policy) +
-  labs(title = "Scan enrichment and allele-frequency shift are different evidence",
-       subtitle = "x: Stage A enrichment (circular-null z). y: W x delta-p slope vs random gene sets (permute-W z). Dotted: z = +/-2",
-       x = "Stage A enrichment z (are the genes more temperature-associated?)",
-       y = "W x delta-p z (do the alleles shift more with temperature?)")
+fig_enrichment_vs_wdp(celltype_wdp, stage_a_results, policy)
 ```
 
 # Xylem check
@@ -201,22 +114,7 @@ xylem_check$xylem_contexts
 ```
 
 ```{r xylem_measures, fig.width=10, fig.height=5}
-measure_names <- c(E_z = "Stage A enrichment\n(unsigned)", A_minor_z = "direction A_c\n(minor allele, warm +)",
-                   A_tracked_z = "direction A_c\n(tracked allele, warm +)", A_cold_minus_warm_z = "direction A_c\n(grant sign: cold - warm)",
-                   wdp_z = "W x delta-p slope\n(minor allele, warm +)")
-long <- do.call(rbind, lapply(names(measure_names), function(m)
-  data.frame(cell_type = focus$cell_type, labels = focus$labels, measure = measure_names[[m]], z = xylem_check$focus[[m]])))
-long$measure <- factor(long$measure, levels = measure_names)
-ggplot(subset(long, cell_type == "Xylem"), aes(x = z, y = measure, colour = labels)) +
-  annotate("rect", xmin = -2, xmax = 2, ymin = -Inf, ymax = Inf, fill = "#f3f2ee") +
-  geom_vline(xintercept = 0, colour = axis_ink) +
-  geom_point(size = 3.6, position = position_dodge(width = 0.5)) +
-  scale_colour_manual(values = c(deposited = col_contrast, `marker-corrected` = col_focus), name = "stem labels") +
-  scale_x_continuous(limits = c(-3, 3)) +
-  labs(title = "Xylem on every measure: no robust direction",
-       subtitle = "z against each measure's own null; shaded band = |z| < 2",
-       x = "z", y = NULL,
-       caption = "Suspect columns included (Xylem exists only in stem 37d). Corrected = stem rotation Phloem -> Xylem, Trichome -> Phloem, Xylem -> Trichome.")
+fig_xylem_measures(xylem_check)
 ```
 
 **What this shows.**
@@ -232,4 +130,27 @@ Top-weighted Xylem genes under each labelling (for comparison with the grant aut
 
 ```{r xylem_top_genes}
 lapply(list(deposited = xylem_check$deposited$top_genes$Xylem, corrected = xylem_check$corrected$top_genes$Xylem), head, 10)
+```
+
+## The CCA score for the same cell types, against random gene sets
+
+Same layout and the same weight-rotation control, but the y axis is the site-mean CCA score, $`\mathrm{CCA}_{j,c} = \sum_g W'_{gc}\, z_g\, \Delta p_{jg} / \sum_g W'_{gc}`$ (from `CONTROL_SCORE=cca Rscript scripts/10b_wdp_controls.R`). Because z comes from the scan fitted on these plots, every line rises with temperature by construction; the question is whether a cell type's line sits above the band of random gene sets.
+
+```{r cca_relaxed_celltypes, fig.width=14, fig.height=7.8}
+cca_path <- file.path(dir_final, "celltype_cca_controls.rds")
+if (file.exists(cca_path)) {
+  celltype_cca <- readRDS(cca_path)
+  fig_wdp_panels(celltype_cca[[policy]], relaxed_types, stage_tier(policy), policy, ncol = 4, show_stats = FALSE,
+                 title = sprintf("CCA score across temperature, by cell type (suspect columns %s)", policy_words[[policy]]),
+                  y_label = "CCA score (site mean)",
+                  subtitle = "Cell types passing the relaxed Stage A threshold. Black line above the grey band = higher CCA trend than random genes")
+}
+```
+
+```{r cca_relaxed_table}
+if (file.exists(cca_path)) {
+  t <- celltype_cca[[policy]]$table
+  t <- t[t$cell_type %in% relaxed_types, c("cell_type", "slope", "w_null_mean", "z_w", "q_w", "z_site", "q_site")]
+  num <- sapply(t, is.numeric); t[num] <- lapply(t[num], signif, 3); t
+}
 ```

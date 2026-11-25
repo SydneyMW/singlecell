@@ -7,7 +7,7 @@ output:
 ---
 
 **Reads:** `data/intermediate/weights/weight_variants.rds` (script 06), `data/intermediate/atlas/atlas_normalized.rds` (script 02).
-**Writes:** figures only, as `figures/06_<chunk>-N.png`.
+**Writes:** figures only, as `figures/06_<chunk>.png` (a chunk with several figures adds -1, -2, ...).
 
 **Design.** There is one profile per cell type, pooled across the kept contexts, and tau is computed across cell types on log2(TPM + 1). The weight is either W = tau x share (share = the fraction of the gene's total expression that falls in the cell type) or the hard rule (W = 1 if tau >= `hard_tau_cutoff` and the cell type is the gene's top cell type).
 

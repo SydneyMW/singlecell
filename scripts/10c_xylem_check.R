@@ -9,7 +9,7 @@
 # rotated: the "Phloem" column scores as Xylem, "Trichome" as Phloem and "Xylem" as Trichome. This script computes,
 # for Xylem (and its two rotation partners), every measure used in the project, with the labels
 #   (1) as deposited, and (2) corrected by that rotation (stem 37d only; all other contexts unchanged):
-#   - Stage A enrichment E_c (unsigned |z| percentile)                        circular-null z
+#   - Stage A enrichment CCE_c (unsigned |z| percentile)                        circular-null z
 #   - direction A_c = weighted mean z, oriented to the founder minor allele   circular-null z
 #   - the same with the tracked allele and with the grant's cold - warm sign  (sign conventions)
 #   - W x dp slope on site BIO1 (founder minor allele, no z)                  W-rotation-null z

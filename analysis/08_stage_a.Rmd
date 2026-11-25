@@ -7,12 +7,12 @@ output:
 ---
 
 **Reads:** `data/final/stage_a_results.rds` (script 08) and `data/intermediate/gene_snp/gene_stat.rds` (script 07).
-**Writes:** figures only, as `figures/08_<chunk>-N.png`.
+**Writes:** figures only, as `figures/08_<chunk>.png` (a chunk with several figures adds -1, -2, ...).
 
 **How it works.**
 
 - **Gene statistic.** Each gene gets one number, S_g: the percentile of its lead SNP's \|z_cal\| among genes with similar SNP counts (deciles). SNP-dense genes therefore don't win by chance, and the chr5 spike can't dominate.
-- **Enrichment.** E_c = sum_g W_gc S_g / sum_g W_gc is the weighted mean percentile of a cell type's genes; 0.5 means no enrichment.
+- **Enrichment.** CCE_c = sum_g W_gc S_g / sum_g W_gc is the weighted mean percentile of a cell type's genes; 0.5 means no enrichment.
 - **Two nulls,** with `n_permutations` each:
   - matched: shuffle S_g within expression quartiles;
   - circular: rotate S_g along the genome-ordered genes, which keeps local LD and tandem-gene correlation intact.
@@ -91,28 +91,12 @@ $$
 suppressPackageStartupMessages({ library(ggplot2); library(ggrepel) })
 require_inputs(paths$celltype_direction)
 celltype_direction <- readRDS(paths$celltype_direction)
-col_focus <- "#2a78d6"; col_contrast <- "#eb6834"; col_context <- "#898781"; axis_ink <- "#c3c2b7"; ink_secondary <- "#52514e"
-tier_colors <- c(significant = "#1c5cab", relaxed = "#86b6ef", `not supported` = "#b9b8b2")
-theme_set(theme_minimal(base_size = 13) +
-          theme(panel.grid.minor = element_blank(), panel.grid.major = element_line(colour = "#e1e0d9", linewidth = 0.3),
-                plot.title.position = "plot", legend.position = "top", legend.justification = "left",
-                plot.title = element_text(face = "bold"), plot.subtitle = element_text(colour = ink_secondary),
-                plot.caption = element_text(colour = col_context, hjust = 0), plot.caption.position = "plot"))
+axis_ink <- fig_ink$axis; ink_secondary <- fig_ink$secondary; tier_colors <- fig_tier_colors
+theme_set(theme_analysis())
 
 c(tracked_allele_is_minor = round(celltype_direction$minor_share, 3))   # share of lead SNPs
-stage_tier <- function(policy) {
-  t <- stage_a_results[[policy]]$table
-  worst_q <- pmax(t$q_matched, t$q_circular)
-  setNames(ifelse(worst_q <= significant_q, "significant", ifelse(worst_q <= relaxed_q, "relaxed", "not supported")), t$cell_type)
-}
-direction_table <- function(policy) {
-  d <- celltype_direction[[policy]]$table
-  d$tier <- factor(stage_tier(policy)[d$cell_type], levels = names(tier_colors))
-  d$suspect_only <- stage_a_results[[policy]]$table$suspect_only[match(d$cell_type, stage_a_results[[policy]]$table$cell_type)]
-  d
-}
-direction_include <- direction_table("include")
-direction_exclude <- direction_table("exclude")
+direction_include <- direction_table(celltype_direction, stage_a_results, "include")   # R/figures.R
+direction_exclude <- direction_table(celltype_direction, stage_a_results, "exclude")
 ```
 
 ## Results table
@@ -132,34 +116,11 @@ c(cor_minor_vs_tracked = cor(direction_include$A_minor, direction_include$A_trac
 Each dot is a cell type's $A_c$. The grey bar is the 95% range of its circular null, which is centred on the genome-wide baseline; the vertical line is the genome-wide weighted $A$. Colour shows the Stage A tier, that is, whether the cell type is carried into Stage B. Hollow dots are cell types that exist only in the suspect columns.
 
 ```{r direction_by_celltype, fig.width=9, fig.height=7}
-plot_direction <- function(d, policy_label) {
-  d$cell_type <- factor(d$cell_type, levels = d$cell_type[order(d$A_minor)])
-  d$label <- ifelse(d$q_circular <= relaxed_q | d$q_matched <= relaxed_q,
-                    sprintf("q = %.2f / %.2f", d$q_matched, d$q_circular), NA)
-  ggplot(d, aes(y = cell_type)) +
-    geom_vline(xintercept = d$genomewide_A[1], colour = axis_ink, linewidth = 0.6) +
-    geom_segment(aes(x = null_lo, xend = null_hi, yend = cell_type), colour = "#e1e0d9", linewidth = 3, lineend = "round") +
-    geom_point(aes(x = A_minor, colour = tier, shape = suspect_only), size = 3.2, stroke = 1.2) +
-    geom_text(data = subset(d, A_minor >= null_mean), aes(x = pmax(A_minor, null_hi), label = label),
-              hjust = -0.15, size = 3.2, colour = ink_secondary, na.rm = TRUE) +
-    geom_text(data = subset(d, A_minor < null_mean), aes(x = pmin(A_minor, null_lo), label = label),
-              hjust = 1.15, size = 3.2, colour = ink_secondary, na.rm = TRUE) +
-    scale_colour_manual(values = tier_colors, drop = FALSE, name = "Stage A tier",
-                        labels = c(significant = sprintf("q <= %.2f", significant_q), relaxed = sprintf("q <= %.2f", relaxed_q),
-                                   `not supported` = "not supported")) +
-    scale_shape_manual(values = c(`FALSE` = 16, `TRUE` = 1), labels = c(`FALSE` = "supported label", `TRUE` = "suspect columns only"), name = NULL) +
-    scale_x_continuous(expand = expansion(mult = c(0.3, 0.3))) +
-    labs(title = sprintf("Direction of the BIO1 association by cell type (suspect columns %s)", policy_label),
-         subtitle = "Weighted mean z of each gene's lead SNP, oriented to the founder minor allele\n(> 0: minor alleles rise at warmer sites)",
-         x = "A_c (weighted mean z, minor allele)", y = NULL,
-         caption = "Grey bar: 95% of the circular null; vertical line: genome-wide weighted A. Labels: q matched / q circular (two-sided, BH).") +
-    theme(panel.grid.major.y = element_blank(), legend.box = "vertical", legend.spacing.y = unit(2, "pt"))
-}
-plot_direction(direction_include, "included")
+fig_direction_by_celltype(direction_include, "included")   # R/figures.R
 ```
 
 ```{r direction_by_celltype_exclude, fig.width=9, fig.height=5.6}
-plot_direction(direction_exclude, "excluded")
+fig_direction_by_celltype(direction_exclude, "excluded")
 ```
 
 ## Included vs excluded suspect columns
@@ -188,17 +149,79 @@ ggplot(paired, aes(include, exclude)) +
 Stage A asks whether a cell type's genes are more strongly associated (unsigned); $A_c$ asks which way they lean (signed). Both are shown as z against their circular nulls.
 
 ```{r direction_vs_enrichment, fig.width=7, fig.height=6}
-enrich <- stage_a_results$include$table
-compare <- data.frame(cell_type = direction_include$cell_type, direction_z = direction_include$z_circular,
-                      enrichment_z = enrich$z_circular[match(direction_include$cell_type, enrich$cell_type)],
-                      tier = direction_include$tier)
-ggplot(compare, aes(enrichment_z, direction_z)) +
-  geom_hline(yintercept = 0, colour = axis_ink) + geom_vline(xintercept = 0, colour = axis_ink) +
-  geom_point(aes(colour = tier), size = 3) +
-  geom_text_repel(data = subset(compare, abs(direction_z) > 1 | abs(enrichment_z) > 1.5), aes(label = cell_type),
-                  size = 3.2, colour = ink_secondary, min.segment.length = 0, segment.colour = axis_ink) +
-  scale_colour_manual(values = tier_colors, drop = FALSE, name = "Stage A tier") +
-  labs(title = "Enrichment (Stage A) and direction (A_c) are different questions",
-       subtitle = sprintf("Circular-null z for both; r = %.2f across cell types", cor(compare$enrichment_z, compare$direction_z)),
-       x = "Stage A enrichment z (unsigned |z| percentile)", y = "direction z (signed A_c)")
+fig_direction_vs_enrichment(direction_include, stage_a_results, "include")   # R/figures.R
+```
+
+# Alternative gene statistic: sliding SNP-count window (sensitivity)
+
+**Why.** With fixed deciles, a gene's lead-SNP strength is ranked against genes with a range of SNP counts. Within a decile, more SNPs still means a larger max |z| by chance, so genes at the top of a decile are favoured and those at the bottom penalised (a sawtooth). The alternative (`scripts/07b_gene_stat_window.R`) ranks each gene among the `r snp_window_genes` genes nearest to it in SNP count, so the comparison set moves with the gene. Stage A is then rerun unchanged otherwise (`STAGE_A_STAT=window Rscript scripts/08_stage_a_enrichment.R`, same seed); the decile results are kept.
+
+```{r window_setup}
+gene_stat_window <- if (file.exists(paths$gene_stat_window)) readRDS(paths$gene_stat_window) else NULL
+stage_a_window   <- if (file.exists(paths$stage_a_window)) readRDS(paths$stage_a_window) else NULL
+breaks <- if (!is.null(gene_stat_window)) unique(quantile(gene_stat_window$snps, seq(0, 1, 0.1)))   # decile edges
+library(ggplot2)
+compare_theme <- theme_minimal(base_size = 12) + theme(panel.grid.minor = element_blank(), plot.title = element_text(face = "bold"),
+                                                       plot.title.position = "plot", legend.position = "top")
+```
+
+```{r snp_count_distribution, fig.width=9, fig.height=4.5}
+if (!is.null(gene_stat_window)) {
+  print(summary(gene_stat_window$snps))
+  fig_snp_count_distribution(gene_stat_window)   # R/figures.R
+}
+```
+
+```{r decile_vs_window_bias, fig.width=11, fig.height=4.8}
+if (!is.null(gene_stat_window)) {
+  g <- as.data.frame(gene_stat_window)
+  g$position <- ave(g$snps, g$snp_bin, FUN = function(x) (rank(x) - 0.5) / length(x))
+  long <- rbind(data.frame(snps = g$snps, position = g$position, S = g$association_percentile, version = "deciles (current)"),
+                data.frame(snps = g$snps, position = g$position, S = g$association_percentile_window, version = "sliding window"))
+  by_count <- aggregate(S ~ snps + version, data = subset(long, snps <= 150), FUN = mean)
+  p1 <- ggplot(by_count, aes(snps, S, colour = version)) +
+    geom_hline(yintercept = 0.5, colour = "#b4b3aa") +
+    geom_vline(xintercept = breaks[breaks <= 150], colour = "#d9d8d2", linetype = "22") +
+    geom_line(linewidth = 0.7) + scale_colour_manual(values = c("deciles (current)" = "#e34948", "sliding window" = "#1c5cab"), name = NULL) +
+    labs(title = "Mean S_g by SNP count", subtitle = "Should be flat at 0.5; dashed: decile edges", x = "SNPs per gene (genes with <= 150)", y = "mean S_g") + compare_theme
+  long$fifth <- cut(long$position, seq(0, 1, 0.2), include.lowest = TRUE, labels = c("lowest", "2", "3", "4", "highest"))
+  by_pos <- aggregate(S ~ fifth + version, data = long, FUN = mean)
+  p2 <- ggplot(by_pos, aes(fifth, S, colour = version, group = version)) +
+    geom_hline(yintercept = 0.5, colour = "#b4b3aa") + geom_line(linewidth = 0.8) + geom_point(size = 2.4) +
+    scale_colour_manual(values = c("deciles (current)" = "#e34948", "sliding window" = "#1c5cab"), name = NULL) +
+    labs(title = "Mean S_g by position within the decile", subtitle = "Fifths of each decile's SNP-count range", x = "position within decile", y = "mean S_g") + compare_theme
+  patchwork::wrap_plots(p1, p2, widths = c(1.6, 1))
+}
+```
+
+```{r stage_a_decile_vs_window_table}
+if (!is.null(stage_a_window)) {
+  compare_policy <- function(policy) {
+    a <- stage_a_results[[policy]]$table; b <- stage_a_window[[policy]]$table
+    m <- merge(a[, c("cell_type", "observed_E", "z_matched", "z_circular", "q_matched", "q_circular", "passes")],
+               b[, c("cell_type", "observed_E", "z_matched", "z_circular", "q_matched", "q_circular", "passes")], by = "cell_type", suffixes = c("_decile", "_window"))
+    m[order(-m$z_circular_decile), ]
+  }
+  lapply(c(include = "include", exclude = "exclude"), compare_policy)
+}
+```
+
+```{r stage_a_decile_vs_window, fig.width=11, fig.height=5.2}
+if (!is.null(stage_a_window)) {
+  both <- do.call(rbind, lapply(c("include", "exclude"), function(policy) {
+    a <- stage_a_results[[policy]]$table; b <- stage_a_window[[policy]]$table
+    m <- merge(a, b, by = "cell_type", suffixes = c("_decile", "_window"))
+    rbind(data.frame(policy = policy, null = "rotation (circular)", cell_type = m$cell_type, decile = m$z_circular_decile, window = m$z_circular_window),
+          data.frame(policy = policy, null = "expression-matched", cell_type = m$cell_type, decile = m$z_matched_decile, window = m$z_matched_window))
+  }))
+  both$policy <- factor(paste("suspect columns", ifelse(both$policy == "include", "included", "excluded")), levels = c("suspect columns included", "suspect columns excluded"))
+  ggplot(both, aes(decile, window)) +
+    geom_abline(colour = "#b4b3aa") +
+    geom_point(colour = "#1c5cab", size = 2) +
+    ggrepel::geom_text_repel(data = subset(both, pmax(decile, window) > 1.4), aes(label = cell_type), size = 3, seed = 1, min.segment.length = 0) +
+    facet_grid(policy ~ null) + coord_equal() +
+    labs(title = "Stage A enrichment z: decile S_g vs sliding-window S_g",
+         subtitle = "Each point is a cell type; on the diagonal = unchanged", x = "z with decile S_g (current)", y = "z with sliding-window S_g") +
+    compare_theme + theme(strip.text = element_text(face = "bold"))
+}
 ```

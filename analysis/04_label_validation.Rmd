@@ -7,7 +7,7 @@ output:
 ---
 
 **Reads:** `data/intermediate/labels/marker_scores.rds` (script 04), `data/intermediate/atlas/atlas_normalized.rds` (script 02).
-**Writes:** figures only, as `figures/04_<chunk>-N.png`. The suspect columns decided here are set in `config.R` (`suspect_column_names`).
+**Writes:** figures only, as `figures/04_<chunk>.png` (a chunk with several figures adds -1, -2, ...). The suspect columns decided here are set in `config.R` (`suspect_column_names`).
 
 Chunks that reopen raw Seurat files (section B) run only with `run_raw_object_checks <- TRUE`. Permutation tests use 10,000 (pooled) and 2,000 (per context) shuffles and take a few minutes.
 

@@ -17,8 +17,15 @@
 #   permute dp : shuffle site BIO1 values across sites (which site's allele changes go with which temperature)
 #                -> tests whether there is any temperature trend at all
 # p-values two-sided around the null mean; BH across cell types per control.
+#
+# Same controls for the CCA score: CONTROL_SCORE=cca Rscript scripts/10b_wdp_controls.R uses z(g) * dp(j,g)
+# (tracked allele; the product does not depend on allele coding) instead of dp_minor, and writes
+# data/final/celltype_cca_controls.rds. The default run (WDP) is unchanged.
 # =============================================================================
 source(here::here("config.R"))
+control_score <- Sys.getenv("CONTROL_SCORE", "wdp")   # "wdp" (default) or "cca"
+stopifnot(control_score %in% c("wdp", "cca"))
+output_path <- file.path(dir_final, if (control_score == "cca") "celltype_cca_controls.rds" else "celltype_wdp.rds")
 require_inputs(paths$stage_a, paths$gene_stat, paths$gea_calibrated, paths$analysed_samples,
                paths$lead_snp_freq, paths$founder_freq, paths$gene_annotation)
 
@@ -68,7 +75,8 @@ run_policy <- function(policy) {
   normalise <- function(w) sweep(w * block_w, 2, colSums(w * block_w), "/")
   omega <- normalise(W_expr)                                      # each column sums to 1
 
-  X <- dp_minor[, used$snp, drop = FALSE]                        # plots x genes
+  X <- if (control_score == "cca") sweep(dp[, used$snp, drop = FALSE], 2, used$z, "*")   # plots x genes: z * dp (CCA)
+       else dp_minor[, used$snp, drop = FALSE]                                            # plots x genes: dp_minor (WDP)
   plot_scores <- X %*% omega                                     # plots x cell types
   site_gene   <- rowsum(X, site_of) / as.vector(table(site_of))  # sites x genes (site means)
   site_scores <- site_gene %*% omega                             # sites x cell types
@@ -121,8 +129,8 @@ run_policy <- function(policy) {
 }
 
 celltype_wdp <- lapply(c(include = "include", exclude = "exclude"), function(policy) {
-  message("W x dp controls, policy ", policy, " (", n_permutations, " permutations)")
+  message(control_score, " controls, policy ", policy, " (", n_permutations, " permutations)")
   run_policy(policy)
 })
 print(celltype_wdp$include$table, digits = 3)
-save_output(celltype_wdp, file.path(dir_final, "celltype_wdp.rds"))
+save_output(celltype_wdp, output_path)

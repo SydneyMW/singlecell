@@ -4,16 +4,24 @@
 #      data/intermediate/atlas/gene_annotation.rds (02)
 # Out: data/final/stage_a_results.rds   list(include, exclude), each list(table, genes, weights, passing)
 #
-# E_c = sum_g W_gc S_g / sum_g W_gc  (0.5 = no enrichment). Two nulls, n_permutations each:
+# CCE_c = sum_g W_gc S_g / sum_g W_gc  (0.5 = no enrichment). Two nulls, n_permutations each:
 #   matched  = shuffle S_g within expression quartiles;  circular = rotate S_g along genome-ordered genes.
 # One-sided p = (1 + #{null >= obs}) / (B + 1); BH across cell types per null; pass = q <= 0.05 under BOTH.
 # Runs for both suspect-column policies with the pooling_choice set in config.R.
+# Alternative gene statistic: STAGE_A_STAT=window Rscript scripts/08_stage_a_enrichment.R uses the sliding-window
+# S_g from 07b and writes data/final/stage_a_results_window.rds instead (same seed and permutations otherwise).
 # =============================================================================
 source(here::here("config.R"))
-require_inputs(paths$weight_variants, paths$gene_stat, paths$gene_annotation)
+stage_a_stat <- Sys.getenv("STAGE_A_STAT", "decile")   # "decile" (default) or "window"
+stopifnot(stage_a_stat %in% c("decile", "window"))
+gene_stat_path <- if (stage_a_stat == "window") paths$gene_stat_window else paths$gene_stat
+output_path    <- if (stage_a_stat == "window") paths$stage_a_window   else paths$stage_a
+stat_column    <- if (stage_a_stat == "window") "association_percentile_window" else "association_percentile"
+require_inputs(paths$weight_variants, gene_stat_path, paths$gene_annotation)
+message("Stage A gene statistic: ", stat_column)
 
 weight_variants <- readRDS(paths$weight_variants)
-gene_stat       <- readRDS(paths$gene_stat)
+gene_stat       <- readRDS(gene_stat_path)
 gene_table      <- readRDS(paths$gene_annotation)$gene_table
 set.seed(stage_a_seed)
 
@@ -24,9 +32,9 @@ run_stage_a <- function(variant) {
   weights   <- variant$weights[genes_use, , drop = FALSE]
   weights   <- weights[, colSums(weights) > 0, drop = FALSE]
   weight_sum <- colSums(weights)
-  stat      <- gene_stat$association_percentile[match(genes_use, gene_stat$gene_id)]
+  stat      <- gene_stat[[stat_column]][match(genes_use, gene_stat$gene_id)]
   n_genes   <- length(genes_use)
-  enrichment <- function(s) as.vector(crossprod(weights, s)) / weight_sum      # E_c for every cell type
+  enrichment <- function(s) as.vector(crossprod(weights, s)) / weight_sum      # CCE_c for every cell type
 
   expression_max <- apply(variant$profile[genes_use, , drop = FALSE], 1, max)
   expression_bin <- cut(expression_max, quantile(expression_max, 0:4 / 4), include.lowest = TRUE, labels = FALSE)
@@ -64,4 +72,4 @@ stage_a_results <- lapply(c(include = "include", exclude = "exclude"), function(
 })
 print(stage_a_results$include$table)
 print(stage_a_results$exclude$table)
-save_output(stage_a_results, paths$stage_a)
+save_output(stage_a_results, output_path)

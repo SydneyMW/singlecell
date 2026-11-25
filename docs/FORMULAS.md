@@ -1,8 +1,18 @@
-# Formulas: cell type-resolved climate association (CCA) score
+# Formulas: cell type-climate enrichment (CCE) and the cell type-resolved climate association (CCA) score
 
 This document gives every formula used in the pipeline. For each step it shows the formula, lists its components, explains how it is built and how to read it, and flags the **design choices** (switches in `config.R`, or fixed choices that could reasonably be made differently). Step numbers follow the pipeline stages in `scripts/`.
 
 The narrative of results is in [ANALYSIS_SUMMARY.md](ANALYSIS_SUMMARY.md); the short version of the core formulas is in the [README](../README.md#score-calculation).
+
+**How the results are framed**
+
+| Role | Formula | Question | Section |
+|---|---|---|---|
+| **Primary result:** cell type-climate enrichment (CCE) score | $`\mathrm{CCE}_c = \sum_g W_{gc} S_g / \sum_g W_{gc}`$ | Which cell types' genes are enriched for temperature association? | [§6](#6-stage-a-cell-type-enrichment-stage-08) |
+| Secondary: direction | $`A_c = \sum_g W_{gc} z^{\mathrm{minor}}_g / \sum_g W_{gc}`$ | Do those genes' founder-rare alleles lean warm or cold? | [§7](#7-cell-type-direction-score-without-delta-p-stage-08b) |
+| **Exploratory:** CCA score | $`\mathrm{CCA}_{j,c} = \sum_g W'_{gc} z_g \Delta p_{jg} / \sum_g W'_{gc}`$ | How far did population $`j`$ move along cell type $`c`$'s temperature axis? | [§9](#9-stage-b-cca-score-stage-10)–[§11](#11-validation-w-x-delta-p-with-permuted-controls-stage-10b) |
+
+$`\mathrm{CCE}_c`$ uses only the scan and the atlas, is tested against two nulls and a multiple-testing correction, and is the result to lead with. The CCA score adds allele-frequency change. In-sample it is circular (z was fitted on the same plots), so it is descriptive here; its intended use is as a frozen predictor on populations or sites not used in the scan ([§7.1](#71-proposed-snp-count-adjusted-signed-z-not-implemented), [§9.5](#95-accession-version-not-implemented)).
 
 **Contents**
 
@@ -224,14 +234,16 @@ S_g = \frac{\mathrm{rank}\left(L_g \text{ within its SNP-count decile}\right)}{\
 
 ## 6. Stage A: cell-type enrichment (stage 08)
 
+**Role: primary result, the cell type-climate enrichment (CCE) score.** It also selects the cell types carried into the exploratory CCA score.
+
 ### 6.1 Enrichment statistic
 
 ```math
-E_c = \frac{\sum_g W_{gc}\, S_g}{\sum_g W_{gc}}
+\mathrm{CCE}_c = \frac{\sum_g W_{gc}\, S_g}{\sum_g W_{gc}}
 ```
 
 - Sum over genes with a weight and at least one mapped SNP (25,518 with the suspect columns).
-- $`E_c`$: weighted mean association percentile of cell type $`c`$'s genes; 0.5 = no enrichment. Unsigned: it asks whether the genes are *more strongly* associated, not in which direction.
+- $`\mathrm{CCE}_c`$: cell type-climate enrichment score, the weighted mean association percentile of cell type $`c`$'s genes; 0.5 = no enrichment. Unsigned: it asks whether the genes are *more strongly* associated, not in which direction.
 
 ### 6.2 Two nulls
 
@@ -241,8 +253,8 @@ Weights stay fixed; the gene statistics move.
 - **Circular null:** order genes along the genome (chromosome, start) and rotate the vector $`S`$ by a random offset $`t`$: $`S^{(t)}_g = S_{(g + t) \bmod G}`$. Keeps local LD and tandem-gene clustering intact.
 
 ```math
-p_c = \frac{1 + \#\left\{b : E_c^{(b)} \ge E_c\right\}}{B + 1}, \qquad
-z_c = \frac{E_c - \mathrm{mean}\left(E_c^{(b)}\right)}{\mathrm{sd}\left(E_c^{(b)}\right)}
+p_c = \frac{1 + \#\left\{b : \mathrm{CCE}_c^{(b)} \ge \mathrm{CCE}_c\right\}}{B + 1}, \qquad
+z_c = \frac{\mathrm{CCE}_c - \mathrm{mean}\left(\mathrm{CCE}_c^{(b)}\right)}{\mathrm{sd}\left(\mathrm{CCE}_c^{(b)}\right)}
 ```
 
 One-sided (upper tail), Benjamini–Hochberg across cell types, separately per null (section 14).
@@ -260,7 +272,7 @@ One-sided (upper tail), Benjamini–Hochberg across cell types, separately per n
 ### 6.4 Per-LD-block sensitivity (exploratory; scratch analysis, not in the pipeline)
 
 ```math
-E^{\mathrm{blk}}_c = \frac{\sum_g W_{gc}\, \beta_g\, S_g}{\sum_g W_{gc}\, \beta_g}, \qquad \beta_g = \frac{1}{n_{b(g)}}
+\mathrm{CCE}^{\mathrm{blk}}_c = \frac{\sum_g W_{gc}\, \beta_g\, S_g}{\sum_g W_{gc}\, \beta_g}, \qquad \beta_g = \frac{1}{n_{b(g)}}
 ```
 
 - $`n_{b(g)}`$: number of genes whose lead SNP is in the same LD block as gene $`g`$'s, so each block counts once.
@@ -271,6 +283,8 @@ E^{\mathrm{blk}}_c = \frac{\sum_g W_{gc}\, \beta_g\, S_g}{\sum_g W_{gc}\, \beta_
 ---
 
 ## 7. Cell-type direction score without delta p (stage 08b)
+
+**Role: secondary.** Adds direction to the primary enrichment result; still one number per cell type.
 
 The grant's per-cell-type score, $`\mathrm{PRS}_{cell} = \sum_i S_{\mathrm{cold-warm},i} \times W_{cell}`$, has no allele-frequency term. It is one number per cell type, not per plot.
 
@@ -297,6 +311,31 @@ p_c = \frac{1 + \#\left\{b : \left|A_c^{(b)} - \overline{A}_c\right| \ge \left|A
 with $`\overline{A}_c`$ the null mean; BH per null.
 
 **Design choices.** Allele orientation (minor vs tracked); the grant's sign convention: if $`S_{\mathrm{cold-warm}}`$ is computed as cold minus warm, then $`S = -z`$ and every sign flips.
+
+---
+
+### 7.1 Proposed: SNP-count-adjusted signed z (not implemented)
+
+$`A_c`$ and the CCA score use the raw lead-SNP $`z_g`$, which carries two biases that $`S_g`$ removes in Stage A: SNP-dense genes get a larger maximum $`|z|`$ by chance, and a few extreme genes dominate a weighted mean. $`S_g`$ itself cannot replace $`z_g`$ in a signed score, because it has no direction: $`S_g \Delta p_{jg}`$ would reward any change in whichever allele the file tracks. The proposed fix keeps the sign of $`z_g`$ and the decile ranking of $`S_g`$:
+
+```math
+\tilde z_g = \mathrm{sign}(z_g)\; \Phi^{-1}\!\left(\tfrac{1}{2} + \tfrac{1}{2}\, S_g\right), \qquad S_g = \frac{\mathrm{rank}\left(L_g \text{ within its SNP-count decile}\right) - 0.5}{\text{genes in that decile}}
+```
+
+- $`\Phi^{-1}(\tfrac12 + \tfrac12 S_g)`$: maps the percentile back to the $`|z|`$ scale, so under the null $`\tilde z_g \sim N(0, 1)`$; the $`-0.5`$ keeps $`S_g < 1`$.
+- Removes the SNP-count bias and the heavy tail; invariant to the calibration $`\lambda`$. LD still needs the block split $`W'`$, and the sign still needs a consistent allele.
+
+Two-step definition with $`\tilde z`$:
+
+```math
+\mathrm{CCA}^{0}_{c} = \frac{\sum_g W'_{gc}\, \tilde z^{\,\mathrm{minor}}_g}{\sum_g W'_{gc}}, \qquad
+\mathrm{CCA}_{j,c} = \frac{\sum_g W'_{gc}\, \tilde z_g\, \Delta p_{jg}}{\sum_g W'_{gc}}
+```
+
+- $`\mathrm{CCA}^0_c`$: what GrENE-net says about cell type $`c`$ without any population (the adjusted, block-split version of $`A_c`$). Oriented to the founder minor allele, because $`\tilde z`$ alone flips sign with the allele coding. Judge against the genome-wide value or the rotation null, not 0.
+- $`\mathrm{CCA}_{j,c}`$: the test on population $`j`$; $`\tilde z_g\, \Delta p_{jg}`$ is invariant to allele coding. $`\tilde z`$ and $`W'`$ are frozen from GrENE-net; only $`\Delta p`$ (or $`p - p^{\mathrm{ref}}`$ for wild samples) comes from the new population.
+
+**Design choice.** Raw $`z_g`$ (current) vs $`\tilde z_g`$ (proposed).
 
 ---
 
@@ -327,6 +366,8 @@ O = \frac{1}{500} \sum_{i \in \mathrm{top\,500}} \mathbb{1}\left[\mathrm{sign}\l
 ---
 
 ## 9. Stage B: CCA score (stage 10)
+
+**Role: exploratory.** In-sample scores track BIO1 by construction; sections 10–12 are the checks.
 
 ### 9.1 One lead SNP per LD block
 
@@ -481,7 +522,7 @@ $`z`$ against each null, two-sided p, and BH across cell types per control (sect
 Per cell type, two independent kinds of evidence are compared:
 
 ```math
-\left(z^{E}_c,\; z^{\theta}_c\right) = \Big(\text{Stage A circular-null } z \text{ of } E_c,\;\; \text{permute-W } z \text{ of } \theta_c\Big)
+\left(z^{\mathrm{CCE}}_c,\; z^{\theta}_c\right) = \Big(\text{Stage A circular-null } z \text{ of } \mathrm{CCE}_c,\;\; \text{permute-W } z \text{ of } \theta_c\Big)
 ```
 
 - Top right: genes more strongly associated **and** alleles shifting more than random genes (Guard).
@@ -498,7 +539,7 @@ Xylem exists only in stem 37d, whose labels the marker checks suggest are rotate
 \text{stem 37d: } \mathrm{Phloem} \to \mathrm{Xylem}, \quad \mathrm{Trichome} \to \mathrm{Phloem}, \quad \mathrm{Xylem} \to \mathrm{Trichome}
 ```
 
-Measures (each as z against its own circular or rotation null): $`E_c`$ (section 6), $`A_c`$ with minor and tracked allele (section 7), $`-A_c`$ (grant's cold − warm sign), and $`\theta_c`$ (section 11). Xylem's |z| < 2 on all of them under both labellings: no robust direction. The sign flips with the cold − warm convention, or when unsigned enrichment ($`E`$ slightly below 0.5) is read as a direction.
+Measures (each as z against its own circular or rotation null): $`\mathrm{CCE}_c`$ (section 6), $`A_c`$ with minor and tracked allele (section 7), $`-A_c`$ (grant's cold − warm sign), and $`\theta_c`$ (section 11). Xylem's |z| < 2 on all of them under both labellings: no robust direction. The sign flips with the cold − warm convention, or when unsigned enrichment ($`E`$ slightly below 0.5) is read as a direction.
 
 ---
 
@@ -517,7 +558,7 @@ q_{(k)} = \min\!\left(1,\; \min_{j \ge k} \frac{m}{j}\, p_{(j)}\right)
 ```
 
 - The smallest attainable p is $`1/(B+1) \approx 10^{-4}`$.
-- Unsigned statistics ($`E_c`$) use the one-sided p; signed ones ($`A_c`$, $`\theta_c`$, specific slopes) the two-sided p.
+- Unsigned statistics ($`\mathrm{CCE}_c`$) use the one-sided p; signed ones ($`A_c`$, $`\theta_c`$, specific slopes) the two-sided p.
 - Seed: `stage_a_seed` (2026), so permutation results are reproducible.
 
 ---
@@ -536,6 +577,7 @@ q_{(k)} = \min\!\left(1,\; \min_{j \ge k} \frac{m}{j}\, p_{(j)}\right)
 | Minimum expression for a weight | 1 TPM | — | `minimum_expression_tpm` |
 | Gene window | gene body ± 1 kb | — | `gene_flank_bp` |
 | Gene statistic | max \|z_cal\|, percentile in SNP-count deciles | — | fixed |
+| Signed gene statistic (A_c, CCA) | raw lead-SNP z | SNP-count-adjusted $`\tilde z`$ (§7.1, proposed) | not yet a switch |
 | Stage A nulls | matched + circular, pass both | — | fixed |
 | Stage A thresholds | q ≤ 0.05 (significant), q ≤ 0.25 (relaxed) | — | `significant_q`, `relaxed_q` |
 | LD handling in Stage B | one lead SNP per block, weight split | per-gene lead SNP | `one_lead_snp_per_block` |

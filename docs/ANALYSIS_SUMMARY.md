@@ -14,7 +14,7 @@
 
 ## 1. Design
 
-![Pipeline overview](figures/11_pipeline_overview-1.png)
+![Pipeline overview](figures/11_pipeline_overview.png)
 
 The project combines the Lee et al. 2025 *Arabidopsis* single-cell atlas (GSE226097) with the GrENE-net LFMM scan for BIO1 (mean annual temperature).
 
@@ -26,14 +26,14 @@ The project combines the Lee et al. 2025 *Arabidopsis* single-cell atlas (GSE226
 
 ## 2. The atlas and its labels
 
-![Atlas coverage](figures/11_atlas_coverage-1.png)
+![Atlas coverage](figures/11_atlas_coverage.png)
 
 **What it shows.** Each dot is a pseudobulk column: one cell type in one organ\|stage context, sized by nuclei.
 - 357,688 nuclei in 59 columns across 10 contexts, 23 cell types.
 - 14 of the 23 cell types occur in only one context, so for them "cell type" also means "organ and stage".
 - Orange dots are the **suspect** columns (next figure).
 
-![Label validation by context](figures/11_label_validation_by_context-1.png)
+![Label validation by context](figures/11_label_validation_by_context.png)
 
 **What it shows.** For each context, how well the deposited labels match literature marker genes (Table S1): the mean normalized rank of each column's own marker set (lower = better; [FORMULAS §3](FORMULAS.md#3-label-validation-with-known-markers-stage-04)), against shuffled labels (grey).
 
@@ -47,7 +47,7 @@ The project combines the Lee et al. 2025 *Arabidopsis* single-cell atlas (GSE226
 
 ## 3. Cell-type specificity and gene weights
 
-![Tau distribution](figures/11_tau_distribution-1.png)
+![Tau distribution](figures/11_tau_distribution.png)
 
 **What it shows.** Tau, the specificity of each gene across the 23 pooled cell types (0 = everywhere, 1 = one cell type), for 25,957 genes expressed at ≥ 1 TPM somewhere.
 
@@ -59,7 +59,7 @@ Each gene's weight in a cell type is its tau times the share of its expression i
 
 ## 4. The temperature scan
 
-![Scan calibration](figures/11_scan_calibration-1.png)
+![Scan calibration](figures/11_scan_calibration.png)
 
 **What it shows.** Left: QQ plot of the LFMM statistics before and after calibration. Right: inflation $`\lambda`$ by chromosome.
 
@@ -74,9 +74,9 @@ Each gene gets one number, $`S_g`$: the percentile of its strongest SNP (gene ±
 
 ## 5. Stage A: which cell types are enriched?
 
-$`E_c = \sum_g W_{gc} S_g / \sum_g W_{gc}`$ is the weighted mean association percentile of a cell type's genes (0.5 = no enrichment), tested against a matched and a circular null ([FORMULAS §6](FORMULAS.md#6-stage-a-cell-type-enrichment-stage-08)).
+The cell type-climate enrichment score, $`\mathrm{CCE}_c = \sum_g W_{gc} S_g / \sum_g W_{gc}`$, is the weighted mean association percentile of a cell type's genes (0.5 = no enrichment), tested against a matched and a circular null ([FORMULAS §6](FORMULAS.md#6-stage-a-cell-type-enrichment-stage-08)).
 
-![Stage A enrichment](figures/11_stage_a_enrichment-1.png)
+![Stage A enrichment](figures/11_stage_a_enrichment.png)
 
 **What it shows.** Each cell type's enrichment in percentile points above 50, coloured by tier.
 
@@ -85,7 +85,7 @@ $`E_c = \sum_g W_{gc} S_g / \sum_g W_{gc}`$ is the weighted mean association per
 - Five more pass the relaxed threshold (q ≤ 0.25): Mature silique, Young silique, Mesophyll, Meristematic, Epidermis.
 - The effect is small, about 1.4 percentile points. Phloem sits below chance; this is not tested, because the test is one-sided.
 
-![Stage A robustness](figures/11_stage_a_robustness-1.png)
+![Stage A robustness](figures/11_stage_a_robustness.png)
 
 **What it shows.** Stage A z with the suspect columns included vs excluded.
 
@@ -107,7 +107,7 @@ Part of Stage A's signal comes from clusters of genes, such as tandem families, 
 
 Stage B needs each plot's allele frequencies at the lead SNPs and the founders' frequencies ([FORMULAS §8](FORMULAS.md#8-allele-frequency-inputs-and-their-checks-stage-09)).
 
-![Frequency source check](figures/11_frequency_source_check-1.png)
+![Frequency source check](figures/11_frequency_source_check.png)
 
 **What it shows.** Left: per-SNP correlation across plots between each candidate file and the LD-pruned reference. Right: the orientation check, the share of the 500 strongest lead SNPs whose frequency moves with BIO1 in the direction LFMM reports (0.5 = chance).
 
@@ -122,7 +122,7 @@ Stage B needs each plot's allele frequencies at the lead SNPs and the founders' 
 
 $`\mathrm{CCA}_{j,c} = \sum_g W'_{gc}\, z_g\, \Delta p_{jg} / \sum_g W'_{gc}`$: each lead SNP's frequency change since the founders, oriented by its association with BIO1 and weighted by expression. One lead SNP per LD block, with its weight split across the genes sharing it ([FORMULAS §9](FORMULAS.md#9-stage-b-cca-score-stage-10)).
 
-![Site scores](figures/11_stage_b_site_scores-1.png)
+![Site scores](figures/11_stage_b_site_scores.png)
 
 **What it shows.** Left: the Guard + Stele score, $`\mathrm{CCA}_{j,P} = \tfrac12(\mathrm{CCA}_{j,\mathrm{Guard}} + \mathrm{CCA}_{j,\mathrm{Stele}})`$, against site BIO1 (grey = plots, coloured = site means). Right: the same score per plot against the genome-wide reference score $`R_j`$.
 
@@ -130,9 +130,9 @@ $`\mathrm{CCA}_{j,c} = \sum_g W'_{gc}\, z_g\, \Delta p_{jg} / \sum_g W'_{gc}`$: 
 - Site means track temperature (r = 0.89). This is **expected by construction**: z and Δp come from the same plots. It describes the data; it does not validate.
 - The right panel is the key observation: the Guard + Stele score is almost identical to the genome-wide score (r = 0.998).
 
-![Per cell type, significant](figures/11_stage_b_pcs_significant-1.png)
+![Per cell type, significant](figures/11_stage_b_pcs_significant.png)
 
-![Per cell type, relaxed](figures/11_stage_b_pcs_relaxed-1.png)
+![Per cell type, relaxed](figures/11_stage_b_pcs_relaxed.png)
 
 **What they show.** The score for each cell type on its own, for the significant set (Guard, Stele) and the relaxed set (7 cell types).
 
@@ -144,7 +144,7 @@ $`\mathrm{CCA}_{j,c} = \sum_g W'_{gc}\, z_g\, \Delta p_{jg} / \sum_g W'_{gc}`$: 
 
 Subtracting the genome-wide reference isolates each cell type's own contribution: $`\mathrm{CCA}^{\mathrm{spec}}_{j,c} = \mathrm{CCA}_{j,c} - R_j`$, a contrast between the genes a cell type up-weights and those it down-weights ([FORMULAS §10](FORMULAS.md#10-genome-wide-reference-and-cell-type-specific-score)).
 
-![Specific scores, relaxed](figures/11_stage_b_specific_relaxed-1.png)
+![Specific scores, relaxed](figures/11_stage_b_specific_relaxed.png)
 
 **What it shows.** Site means of each relaxed-set cell type's score minus the genome-wide score, against BIO1.
 
@@ -163,7 +163,7 @@ Subtracting the genome-wide reference isolates each cell type's own contribution
 
 The grant's per-cell-type score has no Δp: $`A_c = \sum_g W_{gc}\, z_g / \sum_g W_{gc}`$, one number per cell type. Here every lead SNP is oriented to its founder **minor** allele, because the tracked allele is the minor one at 83% of lead SNPs and the sign of z follows that coding ([FORMULAS §7](FORMULAS.md#7-cell-type-direction-score-without-delta-p-stage-08b)).
 
-![Direction by cell type](figures/08_direction_by_celltype-1.png)
+![Direction by cell type](figures/08_direction_by_celltype.png)
 
 **What it shows.** $`A_c`$ per cell type (dot) against its circular null (grey bar); the vertical line is the genome-wide weighted value.
 
@@ -172,7 +172,7 @@ The grant's per-cell-type score has no Δp: $`A_c = \sum_g W_{gc}\, z_g / \sum_g
 - Guard leans the most warm-positive. With the suspect columns excluded: q = 0.03 matched, but 0.13 circular, so it does not pass both nulls.
 - No cell type clears both nulls under either policy. The earliest tissues (embryo leaf primordia, embryo radicle, developing ovule) lean below the baseline.
 
-![Direction vs enrichment](figures/08_direction_vs_enrichment-1.png)
+![Direction vs enrichment](figures/08_direction_vs_enrichment.png)
 
 **What it shows.** Stage A enrichment z (unsigned) against direction z (signed).
 
@@ -187,7 +187,7 @@ Following the meeting feedback, the score was rebuilt **without z**, so it is no
 - **Permute W:** rotate the expression weights along the genome (random genes, same weight pattern, same LD). Is this cell type different from random genes?
 - **Permute Δp:** shuffle BIO1 among sites. Is there any temperature trend at all?
 
-![W x delta p, signal vs non-signal](figures/10b_wdp_signal_vs_nonsignal-1.png)
+![W x delta p, signal vs non-signal](figures/10b_wdp_signal_vs_nonsignal.png)
 
 **What it shows.** Top row: cell types with Stage A signal (\*\* q ≤ 0.05, \* q ≤ 0.25). Bottom row: cell types without it (and Xylem). Black line: the cell type's own trend through its site means (coloured by BIO1). Grey band and dashed line: the 95% range and median of the same trend for 2,000 random gene sets.
 
@@ -197,16 +197,16 @@ Following the meeting feedback, the score was rebuilt **without z**, so it is no
 
 The same panels for all seven cell types passing the relaxed Stage A threshold (\*\* q ≤ 0.05, \* q ≤ 0.25, worse of the two nulls). Only Guard and Mature silique sit above the random-gene band; Stele and Young silique sit on it, and Mesophyll, Meristematic and Epidermis fall slightly below it (z ≈ −1).
 
-![W x delta p, relaxed set](figures/10b_wdp_relaxed_celltypes-1.png)
+![W x delta p, relaxed set](figures/10b_wdp_relaxed_celltypes.png)
 - **Stele** sits on the random-gene median (z = 0.1–0.6). Non-signal cell types (Phloem, Vascular, Developing ovule) sit inside the band, as expected.
 
-![W x delta p, all cell types](figures/10b_wdp_all_celltypes-1.png)
+![W x delta p, all cell types](figures/10b_wdp_all_celltypes.png)
 
 **What it shows.** Every cell type's slope (dot) with the random-gene 95% range (grey bar, tick = its centre) and the shuffled-site range (orange bar, centred on 0), for both suspect-column policies.
 
 **Result.** All slopes lie far outside the shuffled-site range but mostly inside the random-gene range. The temperature signal is real, but it is shared genome-wide. Only Guard and Mature silique sit at the upper edge of their random-gene range. Embryo leaf primordia sits at the lower edge.
 
-![Enrichment vs W x delta p](figures/10b_enrichment_vs_wdp-1.png)
+![Enrichment vs W x delta p](figures/10b_enrichment_vs_wdp.png)
 
 **What it shows.** Stage A enrichment z (x) against allele-shift z relative to random genes (y), per cell type.
 
@@ -226,7 +226,7 @@ The same panels for all seven cell types passing the relaxed Stage A threshold (
 
 The grant's preliminary analysis found the opposite direction for Xylem. Xylem exists only in stem 37d, whose labels the marker checks suggest are rotated, so every measure was recomputed with the labels as deposited and as corrected ([FORMULAS §13](FORMULAS.md#13-validation-xylem-check-stage-10c)).
 
-![Xylem measures](figures/10b_xylem_measures-1.png)
+![Xylem measures](figures/10b_xylem_measures.png)
 
 **What it shows.** Xylem's z on each measure (each against its own null), with deposited (orange) and marker-corrected (blue) stem labels. Shaded band: |z| < 2.
 

@@ -1,9 +1,9 @@
-# Cell type-resolved climate association (CCA) score (Aim 2, single-cell portion)
+# Cell type-climate enrichment (CCE) and the cell type-resolved climate association (CCA) score (Aim 2, single-cell portion)
 
 The project combines the Lee et al. 2025 Arabidopsis single-cell atlas (GSE226097) with GrENE-net LFMM scan statistics for BIO1.
 
-- **Stage A** is an unsigned enrichment test per cell type and acts as a gate.
-- **Stage B** is a signed CCA score per plot, computed for the cell types that pass.
+- **Primary result, Stage A:** the **cell type-climate enrichment score** $`\mathrm{CCE}_c`$, an unsigned enrichment test per cell type: which cell types' genes are enriched for temperature association? Its direction counterpart is $`A_c`$.
+- **Exploratory, Stage B:** a signed CCA score per plot, computed for the cell types that pass Stage A. In-sample it is descriptive (z was fitted on the same plots); its intended use is scoring populations not used in the scan.
 
 ## Score calculation
 
@@ -63,27 +63,27 @@ where
 - $`L_g`$: strength of gene $`g`$'s lead SNP (the SNP with the largest $`|z^{\mathrm{cal}}|`$).
 - $`S_g`$: association percentile of gene $`g`$, from 0 to 1 (0.5 is an average gene). The SNP-count groups are the deciles of SNPs per gene; ties get the average rank.
 
-### Step 3: Cell-type enrichment filter, Stage A (`scripts/08_stage_a_enrichment.R`)
+### Step 3: Cell type-climate enrichment (CCE) score, Stage A, primary result (`scripts/08_stage_a_enrichment.R`)
 
 ```math
-E_c = \frac{\sum_g W_{gc}\, S_g}{\sum_g W_{gc}}
+\mathrm{CCE}_c = \frac{\sum_g W_{gc}\, S_g}{\sum_g W_{gc}}
 ```
 
 where
 
-- $`E_c`$: the Stage A statistic for cell type $`c`$, a weighted mean percentile; 0.5 means no enrichment.
+- $`\mathrm{CCE}_c`$: the cell type-climate enrichment score (Stage A statistic) for cell type $`c`$, a weighted mean percentile; 0.5 means no enrichment.
 - $`W_{gc}`$: gene weight from Step 1.
 - $`S_g`$: gene association percentile from Step 2.
 - $`\sum_g`$: sum over all genes that have both a weight and at least one mapped SNP.
-- $`\sum_g W_{gc}`$: total weight, so $`E_c`$ is comparable between cell types with different numbers of genes.
+- $`\sum_g W_{gc}`$: total weight, so $`\mathrm{CCE}_c`$ is comparable between cell types with different numbers of genes.
 
-**Permutation p-values and Benjamini–Hochberg correction.** With $`B = 10{,}000`$ permutations, $`E_c^{(b)}`$ is the statistic recomputed after permutation $`b`$. The weights are held fixed and the $`S_g`$ values are moved in one of two ways:
+**Permutation p-values and Benjamini–Hochberg correction.** With $`B = 10{,}000`$ permutations, $`\mathrm{CCE}_c^{(b)}`$ is the statistic recomputed after permutation $`b`$. The weights are held fixed and the $`S_g`$ values are moved in one of two ways:
 
 - **matched null:** shuffled within quartiles of the gene's maximum expression across cell types;
 - **circular null:** the genome-ordered vector is rotated by a random offset, which keeps local LD and tandem-gene correlation intact.
 
 ```math
-p_c = \frac{1 + \#\left\{ b : E_c^{(b)} \ge E_c \right\}}{B + 1}
+p_c = \frac{1 + \#\left\{ b : \mathrm{CCE}_c^{(b)} \ge \mathrm{CCE}_c \right\}}{B + 1}
 ```
 
 Separately for each null, sort the $`m`$ p-values as $`p_{(1)} \le \dots \le p_{(m)}`$ and compute
@@ -99,9 +99,9 @@ where
 - $`m`$: number of cell types tested (23 with the suspect columns included, 17 without).
 - $`q_{(k)}`$: Benjamini–Hochberg adjusted value of the $`k`$-th smallest p-value.
 
-A cell type passes Stage A if $`q \le 0.05`$ under **both** nulls (`significant_q`). A relaxed, exploratory set uses $`q \le 0.25`$ under both (`relaxed_q`). Only selected cell types are carried into Stage B; $`E_c`$ itself does not appear in the Stage B formula.
+A cell type passes Stage A if $`q \le 0.05`$ under **both** nulls (`significant_q`). A relaxed, exploratory set uses $`q \le 0.25`$ under both (`relaxed_q`). Only selected cell types are carried into Stage B; $`\mathrm{CCE}_c`$ itself does not appear in the Stage B formula.
 
-### Step 3b: Cell-type direction summary, no $`\Delta p`$ (`scripts/08b_celltype_direction.R`)
+### Step 3b: Cell-type direction, no $`\Delta p`$, secondary (`scripts/08b_celltype_direction.R`)
 
 The grant's per-cell-type score is the Stage B numerator without the allele-frequency change, so it gives one number per cell type rather than one per plot:
 
@@ -118,7 +118,7 @@ where
 - **Baseline:** minor alleles tend to rise at warmer sites genome-wide, so the genome-wide weighted $`A`$ is about 0.34, not 0. Each $`A_c`$ is tested against its own null.
 - **Test:** the two Stage A nulls (matched and circular), but two-sided because $`A_c`$ is signed: $`p_c = \left(1 + \#\{ b : |A_c^{(b)} - \bar{A}_c| \ge |A_c - \bar{A}_c| \}\right) / (B + 1)`$, where $`\bar{A}_c`$ is the null mean, then BH per null.
 
-### Step 4: CCA score, Stage B (`scripts/10_stage_b_scores.R`)
+### Step 4: CCA score, Stage B, exploratory (`scripts/10_stage_b_scores.R`)
 
 For cell type $`c`$ and plot $`j`$:
 
@@ -157,6 +157,8 @@ where
 - $`\mathrm{CCA}^{\mathrm{spec}}_{j,c}`$: what is specific to cell type $`c`$ beyond the genome-wide signal; compare cell types on this.
 
 Scores track site BIO1 by construction, because $`z_g`$ and $`\Delta p_{jg}`$ come from the same plots. Cross-site comparisons are descriptive; validation needs leave-one-site-out or home-climate checks.
+
+**Proposed refinement (not implemented).** Replace $`z_g`$ in $`A_c`$ and the CCA score by a SNP-count-adjusted signed z, $`\tilde z_g = \mathrm{sign}(z_g)\,\Phi^{-1}(\tfrac12 + \tfrac12 S_g)`$, which keeps z's direction but takes $`S_g`$'s correction for SNP count and heavy tails. Then $`\mathrm{CCA}^0_c = \sum_g W'_{gc} \tilde z^{\,\mathrm{minor}}_g / \sum_g W'_{gc}`$ summarizes GrENE-net per cell type, and $`\mathrm{CCA}_{j,c} = \sum_g W'_{gc} \tilde z_g \Delta p_{jg} / \sum_g W'_{gc}`$ scores a new population with $`\tilde z`$ and $`W'`$ frozen ([FORMULAS §7.1](docs/FORMULAS.md#71-proposed-snp-count-adjusted-signed-z-not-implemented)).
 
 ### Step 5: Validation without z, W × Δp with permuted controls (`scripts/10b_wdp_controls.R`)
 

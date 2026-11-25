@@ -7,7 +7,7 @@ output:
 ---
 
 **Reads:** `data/intermediate/grene/gea_calibrated.rds` and `analysed_samples.rds` (script 05).
-**Writes:** figures only, as `figures/05_<chunk>-N.png`.
+**Writes:** figures only, as `figures/05_<chunk>.png` (a chunk with several figures adds -1, -2, ...).
 
 z_i = sign(beta_i) Phi^-1(1 - p_i / 2); lambda = median(z^2) / qchisq(0.5, 1); z_cal = z / sqrt(lambda). Calibration is a uniform rescale, so the percentile-based Stage A and the Stage B ranking are unaffected by it.
 

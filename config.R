@@ -67,9 +67,11 @@ paths <- list(
   weight_variants   = file.path(dir_intermediate, "weights", "weight_variants.rds"),
   # 07 gene -> lead SNP
   gene_stat         = file.path(dir_intermediate, "gene_snp", "gene_stat.rds"),
+  gene_stat_window  = file.path(dir_intermediate, "gene_snp", "gene_stat_window.rds"),   # 07b: sliding-window S_g (alternative)
   snp_gene          = file.path(dir_intermediate, "gene_snp", "snp_gene.rds"),
   # 08 Stage A
   stage_a           = file.path(dir_final, "stage_a_results.rds"),
+  stage_a_window    = file.path(dir_final, "stage_a_results_window.rds"),    # 08 with STAGE_A_STAT=window (alternative)
   celltype_direction = file.path(dir_final, "celltype_direction.rds"),   # 08b: signed cell-type summary A_c
   # 09 allele frequencies
   lead_rows         = file.path(dir_intermediate, "deltas", "lead_rows_hapfire.txt"),
@@ -111,6 +113,7 @@ suspect_contexts <- c("flower|42d", "stem|37d", "seedling|3d")   # contexts with
 gene_flank_bp  <- 1000L    # SNPs within the gene body +/- this many bp count for the gene
 n_permutations <- 10000
 stage_a_seed   <- 2026
+snp_window_genes <- 3500   # 07b: genes in the sliding SNP-count window for the alternative S_g (about one decile)
 
 # ---- Switches: Stage B (stages 09-10) -----------------------------------------
 stage_a_policy         <- suspect_columns_policy  # which Stage A table to use
@@ -153,3 +156,4 @@ label_map <- c(
 )
 
 source(here("R", "functions.R"))
+source(here("R", "figures.R"))   # plotting functions shared by the Rmds

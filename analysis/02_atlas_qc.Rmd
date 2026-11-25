@@ -7,7 +7,7 @@ output:
 ---
 
 **Reads** (run the scripts first): `data/intermediate/atlas/atlas_normalized.rds` and `atlas_pseudobulk_all_<atlas_choice>.rds` (scripts 01 and 02).
-**Writes:** figures only, as `figures/02_<chunk>-N.png`.
+**Writes:** figures only, as `figures/02_<chunk>.png` (a chunk with several figures adds -1, -2, ...).
 
 The chunks that reopen raw Seurat files from the shared drive (read only) run only when `run_raw_object_checks <- TRUE` in `config.R`.
 

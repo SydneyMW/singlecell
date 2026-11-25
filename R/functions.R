@@ -24,11 +24,18 @@ save_output <- function(object, path) {
   invisible(path)
 }
 
-# knitr options for an analysis Rmd: every figure is saved to figures/ with the stage prefix,
-# e.g. figures/05_lambda_by_chromosome-1.png (chunk label = figure name).
+# knitr options for an analysis Rmd: every figure is saved to figures/ with the stage prefix and the chunk
+# label as its name, e.g. figures/05_lambda_by_chromosome.png. Only a chunk that draws several figures keeps
+# knitr's -1, -2, ... suffixes (e.g. figures/02_qc_column_correlation_heatmaps-2.png).
+drop_single_figure_suffix <- function(path, options) {
+  if (!identical(as.integer(options$fig.num), 1L)) return(path)
+  renamed <- sub("-1(\\.[A-Za-z]+)$", "\\1", path)
+  if (renamed != path && file.rename(path, renamed)) renamed else path
+}
 setup_rmd <- function(stage_prefix) {
   dir.create(dir_figures, showWarnings = FALSE)
-  knitr::opts_chunk$set(echo = TRUE, fig.path = file.path(dir_figures, paste0(stage_prefix, "_")), dev = "png", dpi = 150)
+  knitr::opts_chunk$set(echo = TRUE, fig.path = file.path(dir_figures, paste0(stage_prefix, "_")), dev = "png", dpi = 150,
+                        fig.process = drop_single_figure_suffix)
 }
 
 # ---- Atlas files and Seurat objects ----------------------------------------------

@@ -7,7 +7,7 @@ output:
 ---
 
 **Reads:** `data/intermediate/tau/tau.rds` (script 03) and `data/intermediate/atlas/atlas_normalized.rds` (script 02).
-**Writes:** figures only, as `figures/03_<chunk>-N.png`.
+**Writes:** figures only, as `figures/03_<chunk>.png` (a chunk with several figures adds -1, -2, ...).
 
 Tau (Yanai 2005) on y = log2(x + 1) of the pooled profile: tau_g = sum_c (1 - y_gc / max_c y_gc) / (n_ci - 1), NA if max = 0. Columns are normalized, filtered (>= 50 nuclei, not Unannotated, suspect-column policy), then pooled by cell type (unweighted mean of columns).
 
@@ -115,6 +115,15 @@ round(tau_celltype[reference_genes], 2)    # expected: low
 ```{r qc_contexts_per_celltype}
 contexts_per_celltype <- rowSums(table(column_metadata_kept$celltype, column_metadata_kept$context) > 0)
 sort(contexts_per_celltype)
+```
+
+## QC: tau by top cell type, shaded by context breadth
+
+**Question.** Does a gene's tau depend on how many organ|stage contexts its top cell type is pooled from? Each box is the genes whose highest pooled expression is in that cell type (maximum ≥ 1). Darker = the cell type comes from fewer contexts (1 = a single organ|stage); lightest = present in all `r length(unique(column_metadata_kept$context))` contexts.
+
+```{r qc_tau_by_top_celltype, fig.width=11, fig.height=6}
+library(ggplot2)
+fig_tau_by_top_celltype(atlas_normalized, tau_results)   # R/figures.R
 ```
 
 ## QC: sensitivity of tau to dropping suspect contexts
